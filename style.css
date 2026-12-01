@@ -105,3 +105,13 @@ table.sc td:first-child{font-family:'Playfair Display',serif;font-weight:700}
 .empty{text-align:center;padding:24px 10px;color:var(--muted)}
 a{color:var(--green)}
 .btns.tools{margin:0 0 6px}.btns.tools .btn{flex:1 1 auto;padding:7px 6px;font-size:12px}
+/* Leaflet crítico (por si la hoja externa no carga) */
+.leaflet-pane,.leaflet-tile,.leaflet-marker-icon,.leaflet-marker-shadow,.leaflet-tile-container,.leaflet-zoom-box,.leaflet-image-layer,.leaflet-layer{position:absolute;left:0;top:0}
+.leaflet-container{overflow:hidden;background:transparent;-webkit-tap-highlight-color:transparent;touch-action:none}
+.leaflet-tile,.leaflet-marker-icon{user-select:none;-webkit-user-drag:none}
+.leaflet-tile{visibility:hidden}.leaflet-tile-loaded{visibility:inherit}
+.leaflet-container img.leaflet-tile{max-width:none!important;max-height:none!important;width:256px;height:256px}
+.leaflet-pane{z-index:400}.leaflet-tile-pane{z-index:200}.leaflet-overlay-pane{z-index:400}.leaflet-map-pane svg,.leaflet-overlay-pane svg{position:absolute;left:0;top:0}
+.leaflet-control-container .leaflet-bottom{position:absolute;bottom:0;right:0;z-index:1000;font-size:10px}
+.leaflet-control-attribution{background:rgba(255,255,255,.7);padding:0 4px}
+.schem{height:42vh;min-height:280px;background:#2d6b46;border:2px solid var(--deep);border-top:0}

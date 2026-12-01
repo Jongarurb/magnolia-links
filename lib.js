@@ -109,8 +109,9 @@ function ratingFor(course, r) {
   if (n === 18) x = t;
   else if (n === 9 && course.nHoles === 18) x = r.range[0] === 0 ? t.f : t.b;
   else if (n === 9 && course.nHoles === 9) x = t.f;
+  if ((!x || !x.cr || !x.slope) && n === 9 && t.cr && t.slope) x = { cr: +t.cr / 2, slope: +t.slope, derived: true };  // sólo hay dato de 18 hoyos: CR/2, mismo slope
   if (!x || !x.cr || !x.slope) return null;
-  return { cr: +x.cr, slope: +x.slope };
+  return { cr: +x.cr, slope: +x.slope, derived: !!x.derived };
 }
 // hándicap de campo = índice × slope/113 + (CR − par). En 9 hoyos se usa la mitad del índice.
 function courseHcp(hi, rating, par, n) {
@@ -122,7 +123,8 @@ function calcRound(r, course, hi) {
   const idxs = []; for (let i = a; i < b; i++) idxs.push(i);
   const par = idxs.reduce((s, i) => s + (holeAt(course, i) ? holeAt(course, i).par : 4), 0);
   // sin CR/slope se estima con CR = par y slope 113: el hándicap de juego es el índice redondeado
-  let rating = ratingFor(course, r), est = false;
+  let rating = ratingFor(course, r), est = !!(rating && rating.derived);
+  if (rating && Math.abs(rating.cr - par) > 8) rating = null;   // CR absurdo (p. ej. de 18 hoyos en un recorrido de 9): se ignora
   if (!rating) { rating = { cr: par, slope: 113 }; est = true; }
   const ch = courseHcp(hi, rating, par, n);
   // índice de dificultad efectivo; en 9 hoyos jugados dos veces: 1.ª vuelta impares, 2.ª pares

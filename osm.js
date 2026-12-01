@@ -4,16 +4,16 @@
 const Lib = (typeof require !== 'undefined' && typeof module !== 'undefined') ? require('./lib.js') : root.Lib;
 const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
 
-async function overpass(query) {
-  let err;
-  for (const url of OVERPASS) {
-    try {
-      const res = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(query), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      return await res.json();
-    } catch (e) { err = e; }
-  }
-  throw new Error('No se pudo contactar con OpenStreetMap (' + (err && err.message) + ')');
+async function overpass(query, ms) {
+  // se lanzan los espejos a la vez y gana el primero que responde bien
+  const ctl = OVERPASS.map(() => new AbortController());
+  const timers = ctl.map(c => setTimeout(() => c.abort(), ms || 20000));
+  try {
+    return await Promise.any(OVERPASS.map((url, i) => fetch(url, { method: 'POST', signal: ctl[i].signal, body: 'data=' + encodeURIComponent(query), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } })
+      .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })));
+  } catch (e) {
+    throw new Error('No se pudo contactar con OpenStreetMap');
+  } finally { timers.forEach(clearTimeout); ctl.forEach(c => { try { c.abort(); } catch (e) {} }); }
 }
 const bbOf = e => e.bounds ? [e.bounds.minlat, e.bounds.minlon, e.bounds.maxlat, e.bounds.maxlon] : null;
 function toItem(e, from) {

@@ -80,9 +80,40 @@ function ensureMap() {
   MAP.map = L.map(MAP.el, { zoomControl: false, attributionControl: true, maxZoom: 20 });
   MAP.layers.sat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, maxNativeZoom: 18, attribution: 'Esri, Maxar, Earthstar Geographics' });
   MAP.layers.osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' });
+  Object.keys(MAP.layers).forEach(k => {
+    MAP.layers[k].on('tileload', () => { MAP.ok = true; MAP.err = 0; setMapStatus(''); });
+    MAP.layers[k].on('tileerror', () => {
+      MAP.err = (MAP.err || 0) + 1;
+      if (MAP.err === 4 && !MAP.ok) {
+        if (MAP.base === 'sat') { toggleBase(); setMapStatus('Sin imágenes de satélite: cambiado a mapa. Si sigue en blanco, se muestra el esquema del hoyo.'); }
+        else { setMapStatus('No cargan los mapas (sin datos/conexión). Esquema del hoyo:'); showSchem(true); }
+      }
+    });
+  });
   MAP.layers.sat.addTo(MAP.map);
   MAP.map.on('click', e => onMapClick([e.latlng.lat, e.latlng.lng]));
   return true;
+}
+function setMapStatus(t) { const e = $('#mapstat'); if (e) { e.textContent = t; e.style.display = t ? 'block' : 'none'; } }
+function showSchem(on) { const e = $('#schem'); if (e) { e.style.display = on ? 'block' : 'none'; if (on) e.innerHTML = schemSvg(); } }
+// esquema del hoyo en SVG propio (no depende de Leaflet ni de teselas)
+function schemSvg() {
+  const c = curCourse(); if (!c) return ''; const h = holeAt(c, U.hole); if (!h) return '';
+  const me = curPos(), pts = [].concat(h.line || [], h.green && h.green.poly ? h.green.poly : [], h.green && h.green.c ? [h.green.c] : [], me ? [me] : []);
+  if (pts.length < 2) return '<div class="empty" style="color:#fff">Hoyo sin geometría. Marca el green para ver el esquema.</div>';
+  const la0 = Math.min(...pts.map(p => p[0])), la1 = Math.max(...pts.map(p => p[0])), lo0 = Math.min(...pts.map(p => p[1])), lo1 = Math.max(...pts.map(p => p[1]));
+  const k = Math.cos((la0 + la1) / 2 * Math.PI / 180), W = 320, H = 260, pad = 24;
+  const sc = Math.min((W - 2 * pad) / Math.max((lo1 - lo0) * k, 1e-9), (H - 2 * pad) / Math.max(la1 - la0, 1e-9));
+  const X = p => (W / 2 + ((p[1] - (lo0 + lo1) / 2) * k) * sc).toFixed(1), Y = p => (H / 2 - (p[0] - (la0 + la1) / 2) * sc).toFixed(1);
+  const poly = (a, st) => `<polygon points="${a.map(p => X(p) + ',' + Y(p)).join(' ')}" ${st}/>`;
+  let o = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="100%" preserveAspectRatio="xMidYMid meet">`;
+  (h.fw || []).forEach(f => o += poly(f, 'fill="#3f8a55" opacity=".6"'));
+  (h.hz || []).forEach(z => o += poly(z.poly, z.k === 'water' ? 'fill="#5ab0ff" opacity=".8"' : 'fill="#f1e0a0" opacity=".85"'));
+  if (h.green && h.green.poly) o += poly(h.green.poly, 'fill="#9be58a" stroke="#fff"');
+  if (h.line) o += `<polyline points="${h.line.map(p => X(p) + ',' + Y(p)).join(' ')}" fill="none" stroke="#fff" stroke-dasharray="5 5" stroke-width="2"/>`;
+  if (h.green && h.green.c) o += `<circle cx="${X(h.green.c)}" cy="${Y(h.green.c)}" r="6" fill="#e4c85a" stroke="#04372a" stroke-width="2"/>`;
+  if (me) o += `<circle cx="${X(me)}" cy="${Y(me)}" r="7" fill="#2f80ed" stroke="#fff" stroke-width="3"/>`;
+  return o + '</svg>';
 }
 function toggleBase() {
   if (!MAP.map) return;
@@ -114,6 +145,7 @@ function drawHole() {
   else MAP.map.fitBounds(L.latLngBounds(pts), { padding: [28, 28], maxZoom: 19 });
 }
 function updateMe() {
+  if ($('#schem') && $('#schem').style.display === 'block') showSchem(true);
   if (!MAP.map) return;
   const p = curPos();
   if (!p) { if (MAP.me) { MAP.me.remove(); MAP.me = null; } if (MAP.acc) { MAP.acc.remove(); MAP.acc = null; } return; }
@@ -208,7 +240,10 @@ function render() {
     if (slot) {
       if (ensureMap()) {
         slot.appendChild(MAP.el); MAP.map.invalidateSize(); drawHole(); updateLive();
-      } else slot.innerHTML = '<div class="empty" style="color:#fff">No se pudo cargar la librería de mapas (¿sin conexión?). Las distancias manuales siguen disponibles.</div>';
+        setTimeout(() => { if (MAP.map) MAP.map.invalidateSize(); }, 300);
+        setTimeout(() => { if (!MAP.ok) { setMapStatus('Cargando el mapa…'); } }, 1500);
+        setTimeout(() => { if (!MAP.ok && $('#schem')) { setMapStatus('El mapa no ha cargado (¿cobertura?). Esquema del hoyo:'); showSchem(true); } }, 6000);
+      } else { setMapStatus('La librería de mapas no cargó. Esquema del hoyo:'); showSchem(true); }
     }
     updateLive();
   }
@@ -250,8 +285,8 @@ function viewPlay() {
 }
 function pickerView() {
   const mine = Object.values(C).sort((a, b) => (b.lastPlayed || '').localeCompare(a.lastPlayed || '') || a.name.localeCompare(b.name));
-  const draft = S.rounds.find(r => !r.done && r.playerId === (activeP() || {}).id);
-  return `${draft ? `<div class="card gold"><div class="label">Ronda sin terminar</div><div class="row" data-a="openRound" data-id="${draft.id}"><div class="main"><b>${esc((C[draft.courseId] || {}).name || '')}</b><span>${fmtDate(draft.date)}</span></div><span class="btn sm">Continuar</span></div></div>` : ''}
+  return `
+   ${S.rounds.some(r => !r.done) ? `<div class="card"><h3>Rondas sin terminar</h3>${S.rounds.filter(r => !r.done).map(r => `<div class="row"><div class="main" data-a="openRound" data-id="${r.id}"><b>${esc((C[r.courseId] || {}).name || 'Campo')}</b><span>${fmtDate(r.date)} · ${esc((playerOf(r.playerId) || {}).name || '')}</span></div>${delBtn('delRound', r.id, '🗑')}</div>`).join('')}</div>` : ''}
    <div class="seg" style="margin-bottom:12px"><button class="${U.mode === 'live' ? 'on' : ''}" data-a="setPlayMode" data-id="live">Jugar ahora</button><button class="${U.mode === 'past' ? 'on' : ''}" data-a="setPlayMode" data-id="past">Tarjeta pasada</button></div>
    <div class="card"><h3>Elige el campo</h3>
     <button class="btn block" data-a="findNearby">📍 Campos cerca de mí</button>
@@ -336,13 +371,13 @@ function holeView(r, c, k, a, b) {
   return `${summaryHtml(k)}
   <div class="chips">${Array.from({ length: b - a }, (_, j) => a + j).map(j => `<button class="${j === i ? 'cur' : (r.holes[j].s != null ? 'done' : '')}" data-a="gh" data-id="${j}">${j + 1}</button>`).join('')}</div>
   ${`<div class="distboard"><div><b id="d-f">–</b><span>Frente</span></div><div class="c"><b id="d-c">–</b><span>Centro</span></div><div><b id="d-b">–</b><span>Fondo</span></div></div>
-   <div id="mapslot" class="mapslot"></div><div class="maptools"><span id="gpsinfo" class="muted"></span><button class="btn ghost sm" data-a="toggleBase">Mapa/Satélite</button></div>
+   <div id="mapslot" class="mapslot"></div><div id="schem" class="schem" style="display:none"></div><div id="mapstat" class="msg" style="display:none"></div><div class="maptools"><span id="gpsinfo" class="muted"></span><button class="btn ghost sm" data-a="toggleBase">Mapa/Satélite</button></div>
    <div id="sugg"></div>
    ${!(hc.green && hc.green.c) ? '<div class="msg">Este hoyo no tiene green en el mapa. Márcalo una vez (queda guardado): toca «Marcar green» y luego el green en el mapa, o ponte en el green y usa «Mi posición = green».</div>' : ''}
    ${U.mark ? `<div class="msg">Toca en el mapa dónde está ${U.mark === 'green' ? 'el centro del green' : 'la salida'}. <a href="#" data-a="markMode" data-id="">Cancelar</a></div>` : ''}
    <div class="btns tools"><button class="btn ghost sm" data-a="markMode" data-id="green">Marcar green</button><button class="btn ghost sm" data-a="markMode" data-id="tee">Marcar salida</button><button class="btn ghost sm" data-a="markHere" data-id="green">Mi posición = green</button></div>
    <div id="hzl" class="hzl"></div><div id="tgt" class="note" style="margin:4px 0 8px"></div>`}
-  <div class="card"><div class="hhead"><div class="hnum">Hoyo ${i + 1}</div><div class="muted">Par ${hc.par} · HCP ${hc.si}${len ? ' · ' + len + ' m' : ''}${rc ? '<br>' + '● '.repeat(rc) + (rc > 1 ? rc + ' golpes' : '1 golpe') + ' recibido' + (rc > 1 ? 's' : '') : ''}</div></div>
+  <div class="card"><div class="hhead"><div class="hnum">Hoyo ${i + 1}</div><div class="muted">Par ${hc.par} · HCP ${hc.si}${len ? ' · ' + len + ' m' : ''}${rc ? '<br>' + '● '.repeat(Math.min(rc, 6)) + ' ventaja: ' + rc + (rc > 1 ? ' golpes' : ' golpe') + '<br>objetivo neto: ' + (hc.par + rc) + ' golpes = ' + 2 + ' pts' : '<br>sin golpes de ventaja'}</div></div>
    <div class="ctrs">${ctr('Golpes', 's', h.s)}${ctr('Putts', 'p', h.p)}</div>
    <div class="center serif ${h.s != null && h.s < hc.par ? 'under' : ''}" style="height:22px">${h.s != null ? scoreName(h.s, hc.par) : ''}</div>
    ${hc.par > 3 ? `<div class="label center" style="margin:10px 0 6px">Calle</div><div class="seg"><button class="${h.f === 'left' ? 'on' : ''}" data-a="fw" data-id="left">◀ Izquierda</button><button class="${h.f === 'hit' ? 'on' : ''}" data-a="fw" data-id="hit">● En calle</button><button class="${h.f === 'right' ? 'on' : ''}" data-a="fw" data-id="right">Derecha ▶</button></div>` : ''}
@@ -351,7 +386,8 @@ function holeView(r, c, k, a, b) {
    <div class="label center" style="margin:12px 0 6px">Palos usados <span class="muted">(opcional)</span></div>
    ${bag.length ? `<div class="clubchips">${bag.map(x => `<button data-a="useClub" data-id="${x.id}">${esc(shortClub(x))}</button>`).join('')}</div>` : '<div class="note center">Añade palos a tu bolsa para anotarlos aquí.</div>'}
    ${used.length ? `<div class="usedrow">${used.map(x => esc(shortClub(x))).join(' → ')} <button class="btn ghost sm" data-a="undoClub">↩</button></div>` : ''}
-   <div class="btns"><button class="btn ghost" data-a="prevHole">‹ Anterior</button><button class="btn" data-a="nextHole">${i === b - 1 ? 'Revisar tarjeta' : 'Siguiente ›'}</button></div></div>`;
+   <div class="btns"><button class="btn ghost" data-a="prevHole">‹ Anterior</button><button class="btn" data-a="nextHole">${i === b - 1 ? 'Revisar tarjeta' : 'Siguiente ›'}</button></div>
+   <div class="btns">${delBtn('delRound', r.id, 'Eliminar esta ronda')}</div></div>`;
 }
 function scoreName(s, par) { const d = s - par; if (s === 1) return 'Hoyo en uno'; if (d <= -3) return 'Albatros'; return { '-2': 'Eagle', '-1': 'Birdie', '0': 'Par', '1': 'Bogey', '2': 'Doble bogey' }[d] || '+' + d; }
 function cardView(r, c, k, a, b) {
@@ -475,32 +511,49 @@ function setHole(fn) {
   const h = r.holes[U.hole]; if (!h.clubs) h.clubs = [];
   fn(h, holeAt(c, U.hole)); save(); render();
 }
+async function fetchCourseData(item, db, onStep) {
+  if (!item.bb) item = Object.assign({}, item, { bb: [item.lat - 0.02, item.lon - 0.026, item.lat + 0.02, item.lon + 0.026] });   // campo precargado: caja directa, una sola consulta
+  let parsed = Osm.parse(await Osm.fetchFeatures(item.bb));
+  if (!parsed.groups.length) {   // reintento con un área mayor
+    if (onStep) onStep('Ampliando la búsqueda de hoyos…');
+    const w = 0.01; parsed = Osm.parse(await Osm.fetchFeatures([item.lat - w, item.lon - w * 1.3, item.lat + w, item.lon + w * 1.3]));
+  }
+  return { item, parsed };
+}
 async function loadCourse(item) {
   const db = CourseDB.match(item);
   if (db) item = Object.assign({}, item, { id: db.id, name: item.name || db.name });
+  if (C[item.id] && !C[item.id].noGeo) { openSetup(item.id); return; }   // ya guardado con mapa: abrir al instante
   U.loading = 'Descargando el campo…'; U.msg = ''; render();
   try {
-    if (!item.bb) {   // campo precargado: se busca su contorno real en OpenStreetMap
-      let found = null;
-      try {
-        const near = await Osm.nearby(item.lat, item.lon, 6000), n = CourseDB.norm(db ? db.alias[0] : item.name);
-        found = near.find(x => CourseDB.norm(x.name).includes(n)) || near.filter(x => x.dist < 2500)[0];
-      } catch (e) {}
-      item = Object.assign({}, item, found ? { bb: found.bb, lat: found.lat, lon: found.lon } : { bb: [item.lat - 0.02, item.lon - 0.026, item.lat + 0.02, item.lon + 0.026] });
-    }
-    let parsed = Osm.parse(await Osm.fetchFeatures(item.bb));
-    if (!parsed.groups.length) {   // reintento con un área mayor por si el contorno del campo es pequeño
-      U.loading = 'Ampliando la búsqueda de hoyos…'; render();
-      const w = 0.01; parsed = Osm.parse(await Osm.fetchFeatures([item.lat - w, item.lon - w * 1.3, item.lat + w, item.lon + w * 1.3]));
-    }
+    const r = await fetchCourseData(item, db, t => { U.loading = t; render(); });
     U.loading = null;
-    if (parsed.groups.length > 1) { U.groupPick = { item, parsed, db }; render(); return; }
-    finishLoad(item, parsed, parsed.groups[0], db);
+    if (r.parsed.groups.length > 1) { U.groupPick = { item: r.item, parsed: r.parsed, db }; render(); return; }
+    finishLoad(r.item, r.parsed, r.parsed.groups[0], db);
   } catch (e) {
     U.loading = null;
     if (db) { finishLoad(item, { groups: [], feats: [] }, null, db); U.msg = 'No hay conexión con OpenStreetMap: se abre el campo solo con sus datos (sin mapa por ahora).'; render(); return; }
     U.msg = e.message; render();
   }
+}
+// precarga silenciosa de los campos habituales (una vez, con conexión, uno tras otro)
+let prefetching = false;
+async function prefetchDb() {
+  if (prefetching || !navigator.onLine) return; prefetching = true;
+  for (const db of COURSE_DB) {
+    if (C[db.id] && !C[db.id].noGeo) continue;
+    if (C[db.id] && Date.now() - (C[db.id].pf || 0) < 864e5) continue;   // no insistir más de una vez al día
+    try {
+      const r = await fetchCourseData({ id: db.id, name: db.name, lat: db.lat, lon: db.lon }, db);
+      const g = r.parsed.groups; if (!g.length) { if (C[db.id]) C[db.id].pf = Date.now(); continue; }
+      const c = Osm.build(r.item, g[0], r.parsed.feats);
+      if (C[db.id] && C[db.id].tees) c.tees = C[db.id].tees;
+      CourseDB.apply(c, db); normSi9(c); c.pf = Date.now(); C[db.id] = c; saveC();
+      if (!U.su && !U.round && !U.loading && U.tab === 'play') render();
+    } catch (e) {}
+    await new Promise(r => setTimeout(r, 1500));
+  }
+  prefetching = false;
 }
 function finishLoad(item, parsed, group, db) {
   let c;
@@ -689,4 +742,5 @@ document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 window.__ML = { S: () => S, C: () => C, U, GPS, A, render };   // útil para pruebas
 render();
+setTimeout(prefetchDb, 3000);
 })();
