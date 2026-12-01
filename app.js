@@ -21,6 +21,19 @@ if (!S || !Array.isArray(S.players)) S = { v: 2, players: [], active: null, roun
 function save() { try { localStorage.setItem(KS, JSON.stringify(S)); } catch (e) { U.msg = 'No se pudo guardar (almacenamiento lleno).'; } }
 function saveC() { try { localStorage.setItem(KC, JSON.stringify(C)); } catch (e) { U.msg = 'No se pudo guardar el campo (almacenamiento lleno).'; } }
 
+// campos duplicados (p. ej. el mismo club guardado antes de existir la base): se queda el de la base
+(function dedupe() {
+  let ch = false;
+  Object.keys(C).forEach(id => {
+    const c = C[id]; if (!c || /^db:/.test(id)) return;
+    const d = CourseDB.match({ id, name: c.name, lat: c.lat, lon: c.lon }); if (!d || d.id === id) return;
+    const used = S.rounds.some(r => r.courseId === id);
+    if (C[d.id] && used) { S.rounds.forEach(r => { if (r.courseId === id) r.courseId = d.id; }); }
+    if (!used || C[d.id]) { delete C[id]; ch = true; }
+  });
+  if (ch) { try { localStorage.setItem(KC, JSON.stringify(C)); localStorage.setItem(KS, JSON.stringify(S)); } catch (e) {} }
+})();
+
 const U = { tab: 'home', mode: 'live', results: null, resultsTitle: '', loading: null, msg: '', su: null, round: null, view: 'hole', hole: 0,
   modal: null, confirm: null, groupPick: null, target: null, manual: null, q: '', mark: null };
 const GPS = { pos: null, acc: null, watch: null, err: null };
@@ -303,8 +316,8 @@ function render() {
   if (!mapNeeded && MAP.el && MAP.el.parentNode) MAP.el.parentNode.removeChild(MAP.el);
   $('#app').innerHTML =
     `<header class="top"><div class="brand">${logo}<div><div class="t">Magnolia Links</div><div class="s">Club de golf privado</div></div></div>
-    <div class="langchip"><select data-f="lang" aria-label="Idioma">${I18N.LANGS.map(([k, l]) => `<option value="${k}" ${I18N.lang === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-    ${S.players.length ? `<div class="pchip"><select data-f="active">${S.players.map(x => `<option value="${x.id}" ${p && x.id === p.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>` : ''}</header>
+    <div class="hctl"><div class="langchip"><select data-f="lang" aria-label="Idioma">${I18N.LANGS.map(([k, l]) => `<option value="${k}" ${I18N.lang === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+    ${S.players.length ? `<div class="pchip"><select data-f="active">${S.players.map(x => `<option value="${x.id}" ${p && x.id === p.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>` : ''}</div></header>
     <main>${U.msg ? `<div class="msg">${esc(U.msg)}</div>` : ''}${VIEWS[U.tab]()}</main>
     <nav class="tabs"><div class="in">${TABS.map(([k, l]) => `<button class="${U.tab === k ? 'on' : ''}" data-a="tab" data-id="${k}"><svg viewBox="0 0 24 24">${IC[k]}</svg>${l}</button>`).join('')}</div></nav>
     ${U.modal ? modalHtml() : ''}`;
@@ -361,7 +374,7 @@ function viewPlay() {
 function pickerView() {
   const dbIds = new Set(COURSE_DB.map(d => d.id));
   const allCourses = COURSE_DB.map(d => { const c = C[d.id]; return { id: d.id, name: d.name, nHoles: c ? c.nHoles : d.nHoles, db: true, saved: !!c, noGeo: c && c.noGeo, lastPlayed: c && c.lastPlayed }; })
-    .concat(Object.values(C).filter(c => !dbIds.has(c.id)).map(c => ({ id: c.id, name: c.name, nHoles: c.nHoles, db: false, saved: true, noGeo: c.noGeo, lastPlayed: c.lastPlayed })))
+    .concat(Object.values(C).filter(c => !dbIds.has(c.id) && !CourseDB.match(c)).map(c => ({ id: c.id, name: c.name, nHoles: c.nHoles, db: false, saved: true, noGeo: c.noGeo, lastPlayed: c.lastPlayed })))
     .sort((a, b) => (b.lastPlayed || '').localeCompare(a.lastPlayed || '') || (b.db - a.db) || a.name.localeCompare(b.name));
   return `
    ${S.rounds.some(r => !r.done) ? `<div class="card"><h3>Rondas sin terminar</h3>${S.rounds.filter(r => !r.done).map(r => `<div class="row"><div class="main" data-a="openRound" data-id="${r.id}"><b>${esc((C[r.courseId] || {}).name || 'Campo')}</b><span>${fmtDate(r.date)} · ${esc((playerOf(r.playerId) || {}).name || '')}</span></div>${delBtn('delRound', r.id, '🗑')}</div>`).join('')}</div>` : ''}
