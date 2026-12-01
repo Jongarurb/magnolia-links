@@ -1,0 +1,635 @@
+/* Magnolia Links · aplicación */
+(function () {
+'use strict';
+const { hav, calcRound, girOf, courseHcp, ratingFor, whs, bestIdx, greenDist, nearFar, distToPolyline, r1 } = Lib;
+const D = window.DATA;
+const $ = s => document.querySelector(s);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-3);
+const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const fmtDate = d => { if (!d) return ''; const [y, m, dd] = d.split('-'); return dd + '/' + m + '/' + y; };
+const num = v => { const n = parseFloat(String(v).replace(',', '.')); return isNaN(n) ? null : n; };
+const fmtPar = n => n === 0 ? 'E' : (n > 0 ? '+' + n : '' + n);
+const parCls = n => n < 0 ? 'under' : '';
+
+/* ---------- Estado y persistencia ---------- */
+const KS = 'ml2-state', KC = 'ml2-courses';
+let S = null, C = {};
+try { S = JSON.parse(localStorage.getItem(KS)); } catch (e) {}
+try { C = JSON.parse(localStorage.getItem(KC)) || {}; } catch (e) {}
+if (!S || !Array.isArray(S.players)) S = { v: 2, players: [], active: null, rounds: [], clubs: [], lastTee: 'yellow' };
+function save() { try { localStorage.setItem(KS, JSON.stringify(S)); } catch (e) { U.msg = 'No se pudo guardar (almacenamiento lleno).'; } }
+function saveC() { try { localStorage.setItem(KC, JSON.stringify(C)); } catch (e) { U.msg = 'No se pudo guardar el campo (almacenamiento lleno).'; } }
+
+const U = { tab: 'home', mode: 'live', results: null, resultsTitle: '', loading: null, msg: '', su: null, round: null, view: 'hole', hole: 0,
+  modal: null, confirm: null, groupPick: null, target: null, manual: null, q: '' };
+const GPS = { pos: null, acc: null, watch: null, err: null };
+
+const playerOf = id => S.players.find(p => p.id === id);
+const activeP = () => playerOf(S.active) || S.players[0] || null;
+const getCourse = id => C[id];
+const ser = (pid, f) => { const p = playerOf(pid); return p ? Lib.series(p, S.rounds, getCourse, f) : { rs: [], hi: 0, diffs: [], all: [] }; };
+const hiAt = (pid, date, rid) => ser(pid, x => x.id !== rid && x.date < date).hi;
+function stats(pid) {
+  const s = ser(pid); let fh = 0, fn = 0, gh = 0, gn = 0, gs = 0, gc = 0, pt = 0, pc = 0;
+  s.rs.forEach(({ k }) => {
+    fh += k.fh; fn += k.fn; gh += k.gh; gn += k.gn;
+    if (k.complete && k.total === 18) { gs += k.gross; gc++; }
+    if (k.pn === k.total && k.total === 18) { pt += k.putts; pc++; }
+  });
+  return { n: s.rs.length, avg: gc ? r1(gs / gc) : null, fw: fn ? Math.round(100 * fh / fn) : null, gir: gn ? Math.round(100 * gh / gn) : null, putts: pc ? r1(pt / pc) : null, hi: s.hi };
+}
+const rangeOf = (c, key) => key === 'front' ? [0, 9] : key === 'back' ? [9, 18] : [0, c.nHoles];
+const teeInfo = k => D.tees.find(t => t[0] === k) || D.tees[1];
+
+/* ---------- GPS ---------- */
+let wake = null;
+function gpsStart() {
+  if (GPS.watch != null) return;
+  if (!navigator.geolocation) { GPS.err = 'Este dispositivo no ofrece GPS.'; return; }
+  GPS.watch = navigator.geolocation.watchPosition(p => {
+    GPS.pos = [p.coords.latitude, p.coords.longitude]; GPS.acc = p.coords.accuracy; GPS.err = null; onGps();
+  }, e => {
+    GPS.err = e.code === 1 ? 'Permiso de ubicación denegado: actívalo en los ajustes del navegador.' : 'Sin señal GPS por ahora.'; onGps();
+  }, { enableHighAccuracy: true, maximumAge: 3000, timeout: 25000 });
+  try { if (navigator.wakeLock) navigator.wakeLock.request('screen').then(w => { wake = w; }).catch(() => {}); } catch (e) {}
+}
+function gpsStop() {
+  if (GPS.watch != null && navigator.geolocation) navigator.geolocation.clearWatch(GPS.watch);
+  GPS.watch = null; try { if (wake) wake.release(); } catch (e) {} wake = null;
+}
+const curPos = () => GPS.pos || U.manual;
+function getPos() {
+  return new Promise((res, rej) => {
+    if (!navigator.geolocation) return rej(new Error('Este dispositivo no ofrece ubicación.'));
+    navigator.geolocation.getCurrentPosition(p => res([p.coords.latitude, p.coords.longitude]),
+      e => rej(new Error(e.code === 1 ? 'Permiso de ubicación denegado. Actívalo en los ajustes del navegador o busca el campo por nombre.' : 'No se pudo obtener tu ubicación.')),
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 30000 });
+  });
+}
+
+/* ---------- Mapa (Leaflet) ---------- */
+const MAP = { map: null, el: null, layer: null, me: null, acc: null, tgt: null, base: 'sat', layers: {} };
+function ensureMap() {
+  if (!window.L) return false;
+  if (MAP.map) return true;
+  MAP.el = document.createElement('div'); MAP.el.id = 'map';
+  MAP.map = L.map(MAP.el, { zoomControl: false, attributionControl: true, maxZoom: 20 });
+  MAP.layers.sat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, maxNativeZoom: 18, attribution: 'Esri, Maxar, Earthstar Geographics' });
+  MAP.layers.osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' });
+  MAP.layers.sat.addTo(MAP.map);
+  MAP.map.on('click', e => onMapClick([e.latlng.lat, e.latlng.lng]));
+  return true;
+}
+function toggleBase() {
+  if (!MAP.map) return;
+  MAP.map.removeLayer(MAP.layers[MAP.base]); MAP.base = MAP.base === 'sat' ? 'osm' : 'sat'; MAP.layers[MAP.base].addTo(MAP.map);
+}
+function curRound() { return S.rounds.find(r => r.id === U.round); }
+function curCourse() { const r = curRound(); return r ? C[r.courseId] : null; }
+function drawHole() {
+  if (!MAP.map) return;
+  const c = curCourse(); if (!c) return;
+  const h = c.holes[U.hole];
+  if (MAP.layer) MAP.layer.remove();
+  MAP.layer = L.layerGroup().addTo(MAP.map);
+  if (MAP.tgt) { MAP.tgt.remove(); MAP.tgt = null; }
+  U.target = null;
+  if (!h || !h.line) { MAP.map.setView([c.lat, c.lon], 16); return; }
+  h.fw.forEach(p => L.polygon(p, { color: '#7bd88f', weight: 1, fillOpacity: .18, interactive: false }).addTo(MAP.layer));
+  h.hz.forEach(z => L.polygon(z.poly, { color: z.k === 'water' ? '#5ab0ff' : '#f1e0a0', weight: 1, fillOpacity: .6, interactive: false }).addTo(MAP.layer));
+  if (h.green && h.green.poly) L.polygon(h.green.poly, { color: '#c9ffb8', weight: 2, fillOpacity: .35, interactive: false }).addTo(MAP.layer);
+  L.polyline(h.line, { color: '#fff', weight: 2, dashArray: '6 6', opacity: .85, interactive: false }).addTo(MAP.layer);
+  L.circleMarker(h.line[0], { radius: 5, color: '#fff', fillColor: '#04372a', fillOpacity: 1, interactive: false }).addTo(MAP.layer);
+  const gc = h.green ? h.green.c : h.line[h.line.length - 1];
+  L.circleMarker(gc, { radius: 6, color: '#04372a', weight: 2, fillColor: '#e4c85a', fillOpacity: 1, interactive: false }).addTo(MAP.layer);
+  const pts = h.line.concat(h.green && h.green.poly ? h.green.poly : []);
+  MAP.map.fitBounds(L.latLngBounds(pts), { padding: [28, 28], maxZoom: 19 });
+}
+function updateMe() {
+  if (!MAP.map) return;
+  const p = curPos();
+  if (!p) { if (MAP.me) { MAP.me.remove(); MAP.me = null; } if (MAP.acc) { MAP.acc.remove(); MAP.acc = null; } return; }
+  if (!MAP.me) MAP.me = L.circleMarker(p, { radius: 8, color: '#fff', weight: 3, fillColor: '#2f80ed', fillOpacity: 1, interactive: false }).addTo(MAP.map);
+  else MAP.me.setLatLng(p);
+  if (GPS.pos && GPS.acc) {
+    if (!MAP.acc) MAP.acc = L.circle(p, { radius: GPS.acc, color: '#2f80ed', weight: 1, fillOpacity: .12, interactive: false }).addTo(MAP.map);
+    else { MAP.acc.setLatLng(p); MAP.acc.setRadius(GPS.acc); }
+  }
+}
+function onMapClick(ll) {
+  if (!GPS.pos) { U.manual = ll; updateMe(); updateLive(); return; }   // sin GPS: el toque coloca tu posición
+  U.target = ll;
+  if (MAP.tgt) MAP.tgt.setLatLng(ll);
+  else MAP.tgt = L.circleMarker(ll, { radius: 7, color: '#fff', weight: 2, fillColor: '#e4c85a', fillOpacity: 1, interactive: false }).addTo(MAP.map);
+  updateLive();
+}
+
+/* ---------- Distancias en vivo ---------- */
+function updateLive() {
+  const c = curCourse(), r = curRound();
+  if (!c || !r || U.tab !== 'play' || U.view !== 'hole') return;
+  const h = c.holes[U.hole], p = curPos();
+  const set = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
+  updateMe();
+  const gp = $('#gpsinfo');
+  if (gp) gp.textContent = GPS.pos ? 'GPS ±' + Math.round(GPS.acc) + ' m' : (U.manual ? 'Posición manual (toca el mapa)' : (GPS.err || 'Buscando GPS… o toca el mapa para colocarte'));
+  if (!p || !h || !h.green) { set('d-f', '–'); set('d-c', '–'); set('d-b', '–'); const z = $('#hzl'); if (z) z.innerHTML = ''; }
+  else {
+    const g = greenDist(p, h.green);
+    set('d-f', g.f); set('d-c', g.c); set('d-b', g.b);
+    const hz = h.hz.map(z => { const [n, f] = nearFar(p, z.poly); return { k: z.k, n, f }; })
+      .filter(z => z.f > 3 && z.n < g.c + 5).sort((a, b) => a.n - b.n).slice(0, 6);
+    const el = $('#hzl');
+    if (el) el.innerHTML = hz.length ? hz.map(z => `<span class="pill ${z.k}">${z.k === 'water' ? 'Agua' : 'Bunker'} ${z.n === 0 ? 'aquí' : z.n}–${z.f} m</span>`).join('') : '<span class="muted">Sin obstáculos por delante</span>';
+  }
+  const tg = $('#tgt');
+  if (tg) {
+    if (U.target && p && h && h.green) tg.textContent = 'Punto: ' + Math.round(hav(p, U.target)) + ' m desde ti · ' + Math.round(hav(U.target, h.green.c)) + ' m al green';
+    else tg.textContent = GPS.pos ? 'Toca el mapa para medir a un punto (p. ej. tu golpe de colocación)' : '';
+  }
+  const sg = $('#sugg');
+  if (sg) {
+    sg.innerHTML = '';
+    if (p) {
+      const [a, b] = r.range; let best = -1, bd = 70;
+      for (let i = a; i < b; i++) { const hh = c.holes[i]; if (hh && hh.line) { const d = distToPolyline(p, hh.line); if (d < bd) { bd = d; best = i; } } }
+      if (best >= 0 && best !== U.hole) sg.innerHTML = `<button class="btn gold sm" data-a="gh" data-id="${best}">¿Estás en el hoyo ${best + 1}? Cambiar</button>`;
+    }
+  }
+}
+function onGps() {
+  if (U.round && U.tab === 'play') updateLive();
+}
+
+/* ---------- Render ---------- */
+const IC = {
+  home: '<path d="M3 11l9-8 9 8v10H3z"/><path d="M9 21v-7h6v7"/>',
+  play: '<path d="M6 21V3"/><path d="M6 4h12l-3 4 3 4H6"/>',
+  hcp: '<path d="M3 20h18"/><path d="M5 16l5-6 3 3 6-8"/>',
+  players: '<circle cx="12" cy="8" r="3.5"/><path d="M5 21c0-4 3-6 7-6s7 2 7 6"/>',
+  bag: '<path d="M8 3h8l1 4H7z"/><path d="M7 7l-1 14h12L17 7"/><path d="M10 11h4"/>'
+};
+const TABS = [['home', 'Inicio'], ['play', 'Jugar'], ['hcp', 'Hándicap'], ['players', 'Jugadores'], ['bag', 'Bolsa']];
+const logo = '<svg width="34" height="34" viewBox="0 0 34 34"><circle cx="17" cy="17" r="15.5" fill="none" stroke="#e4c85a" stroke-width="1.5"/><path d="M13 27V7" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/><path d="M13 8h10l-2.5 3.5L23 15H13z" fill="#e4c85a"/><ellipse cx="17" cy="27.5" rx="7" ry="1.8" fill="#e4c85a" opacity=".5"/></svg>';
+const empty = t => `<div class="empty">${t}</div>`;
+const fld = (l, n, v, t, x) => `<label class="f"><span>${l}</span><input name="${n}" type="${t || 'text'}" value="${esc(v)}" ${x || ''}></label>`;
+const sel = (l, n, opts, v) => `<label class="f"><span>${l}</span><select name="${n}">${opts.map(o => { const [val, lab] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(val)}" ${val == v ? 'selected' : ''}>${esc(lab)}</option>`; }).join('')}</select></label>`;
+const delBtn = (act, id, txt) => `<button class="btn danger sm" data-a="${act}" data-id="${id || ''}">${U.confirm === act + (id || '') ? '¿Seguro? Pulsa de nuevo' : (txt || 'Eliminar')}</button>`;
+
+function render() {
+  const p = activeP();
+  const mapNeeded = U.tab === 'play' && U.round && U.view === 'hole';
+  if (!mapNeeded && MAP.el && MAP.el.parentNode) MAP.el.parentNode.removeChild(MAP.el);
+  $('#app').innerHTML =
+    `<header class="top"><div class="brand">${logo}<div><div class="t">Magnolia Links</div><div class="s">Club de golf privado</div></div></div>
+    ${S.players.length ? `<div class="pchip"><select data-f="active">${S.players.map(x => `<option value="${x.id}" ${p && x.id === p.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>` : ''}</header>
+    <main>${U.msg ? `<div class="msg">${esc(U.msg)}</div>` : ''}${VIEWS[U.tab]()}</main>
+    <nav class="tabs"><div class="in">${TABS.map(([k, l]) => `<button class="${U.tab === k ? 'on' : ''}" data-a="tab" data-id="${k}"><svg viewBox="0 0 24 24">${IC[k]}</svg>${l}</button>`).join('')}</div></nav>
+    ${U.modal ? modalHtml() : ''}`;
+  if (mapNeeded) {
+    const slot = $('#mapslot');
+    if (slot) {
+      if (ensureMap()) {
+        slot.appendChild(MAP.el); MAP.map.invalidateSize(); drawHole(); updateLive();
+      } else slot.innerHTML = '<div class="empty" style="color:#fff">No se pudo cargar la librería de mapas (¿sin conexión?). Las distancias manuales siguen disponibles.</div>';
+    }
+    updateLive();
+  }
+}
+
+/* --- Inicio --- */
+function viewHome() {
+  const p = activeP();
+  if (!p) return `<div class="board"><div class="label">Bienvenido</div><h2 style="margin:6px 0 4px;font-size:28px">Tu club, en el bolsillo</h2>
+    <p style="margin:0 0 14px;color:#cfe3da">Crea tu primer jugador con tu hándicap oficial de la RFEG como punto de partida.</p></div>
+    <div class="card">${fld('Nombre', 'name', '')}${fld('Hándicap inicial (RFEG)', 'hi', '', 'text', 'inputmode="decimal" placeholder="p. ej. 18,4"')}
+    <p class="note">Consúltalo en <a href="https://www.rfegolf.es" target="_blank" rel="noopener">rfegolf.es</a> (la RFEG no ofrece una consulta que la app pueda leer sola).</p>
+    <button class="btn block" data-a="firstPlayer">Comenzar</button></div>`;
+  const s = ser(p.id), st = stats(p.id), delta = r1(s.hi - p.hi);
+  const draft = S.rounds.find(r => r.playerId === p.id && !r.done);
+  const recent = s.rs.slice(-5).reverse();
+  return `<div class="board"><div class="label">${esc(p.name)} · Índice de hándicap</div>
+    <div class="hi">${s.hi.toFixed(1)}<small>${delta === 0 ? 'sin cambios' : (delta > 0 ? '▲ ' : '▼ ') + Math.abs(delta).toFixed(1) + ' vs inicial'}</small></div>
+    <div class="sub">${s.all.length < 3 ? 'Faltan ' + (3 - s.all.length) + ' tarjeta(s) completa(s) para calcular el índice; se mantiene el inicial (' + p.hi.toFixed(1) + ').' : 'Calculado con las ' + s.diffs.length + ' últimas tarjetas completas.'}</div></div>
+    ${draft ? `<div class="card gold"><div class="label">Ronda sin terminar</div><div class="row" data-a="openRound" data-id="${draft.id}"><div class="main"><b>${esc((C[draft.courseId] || {}).name || '')}</b><span>${fmtDate(draft.date)}</span></div><span class="btn sm">Continuar</span></div></div>` : ''}
+    <div class="btns" style="margin:0 0 14px"><button class="btn gold" data-a="goPlay" data-id="live">Empezar ronda</button><button class="btn ghost" data-a="goPlay" data-id="past">Tarjeta pasada</button></div>
+    <div class="tiles" style="margin-bottom:14px"><div class="tile"><b>${st.n}</b><span>Rondas</span></div><div class="tile"><b>${st.avg == null ? '–' : st.avg}</b><span>Media golpes</span></div><div class="tile"><b>${st.putts == null ? '–' : st.putts}</b><span>Putts/ronda</span></div>
+    <div class="tile"><b>${st.fw != null ? st.fw + '%' : '–'}</b><span>Calles</span></div><div class="tile"><b>${st.gir != null ? st.gir + '%' : '–'}</b><span>GIR</span></div><div class="tile"><b>${S.clubs.filter(c => c.inBag).length}/14</b><span>Palos bolsa</span></div></div>
+    <div class="card"><h3>Últimas tarjetas</h3>${recent.length ? recent.map(roundRow).join('') : empty('Todavía no hay tarjetas guardadas.')}</div>`;
+}
+function roundRow({ r, k, c }) {
+  const t = teeInfo(r.tee);
+  return `<div class="row" data-a="openRound" data-id="${r.id}"><span class="teedot" style="background:${t[2]}"></span><div class="main"><b>${esc(c.name)}</b><span>${fmtDate(r.date)} · ${k.total === 9 ? '9 hoyos · ' : ''}${k.diff != null ? 'Dif. ' + k.diff.toFixed(1) + ' · SF ' + k.sf : k.n + '/' + k.total + ' hoyos'}</span></div>
+   <div class="num">${k.n ? k.gross : '–'}</div><div class="num sm ${parCls(k.vs)}">${k.n ? fmtPar(k.vs) : ''}</div></div>`;
+}
+
+/* --- Jugar: selector de campo → preparación → ronda --- */
+function viewPlay() {
+  if (!S.players.length) return empty('Crea primero un jugador en la pestaña Jugadores.');
+  if (U.round) return roundView();
+  if (U.groupPick) return groupView();
+  if (U.su) return setupView();
+  return pickerView();
+}
+function pickerView() {
+  const mine = Object.values(C).sort((a, b) => (b.lastPlayed || '').localeCompare(a.lastPlayed || '') || a.name.localeCompare(b.name));
+  const draft = S.rounds.find(r => !r.done && r.playerId === (activeP() || {}).id);
+  return `${draft ? `<div class="card gold"><div class="label">Ronda sin terminar</div><div class="row" data-a="openRound" data-id="${draft.id}"><div class="main"><b>${esc((C[draft.courseId] || {}).name || '')}</b><span>${fmtDate(draft.date)}</span></div><span class="btn sm">Continuar</span></div></div>` : ''}
+   <div class="seg" style="margin-bottom:12px"><button class="${U.mode === 'live' ? 'on' : ''}" data-a="setPlayMode" data-id="live">Jugar ahora</button><button class="${U.mode === 'past' ? 'on' : ''}" data-a="setPlayMode" data-id="past">Tarjeta pasada</button></div>
+   <div class="card"><h3>Elige el campo</h3>
+    <button class="btn block" data-a="findNearby">📍 Campos cerca de mí</button>
+    <div class="searchrow"><input id="q" placeholder="Buscar por nombre (p. ej. Real Club…)" value="${esc(U.q)}" data-f="q"><button class="btn" data-a="doSearch">Buscar</button></div>
+    ${U.loading ? `<div class="loading">${esc(U.loading)}</div>` : ''}
+    ${U.results ? `<div class="label" style="margin-top:12px">${esc(U.resultsTitle)}</div>${U.results.length ? U.results.map(x => `<div class="row" data-a="pickCourse" data-id="${esc(x.id)}"><div class="main"><b>${esc(x.name)}</b><span>${x.dist != null ? (x.dist / 1000).toFixed(1) + ' km' : esc(x.sub || '')}${C[x.id] ? ' · ✓ guardado' : ''}</span></div><span class="chev">›</span></div>`).join('') : empty('Sin resultados. Prueba con otro nombre o amplía la búsqueda.')}` : ''}
+   </div>
+   <div class="card"><h3>Mis campos</h3>${mine.length ? mine.map(c => `<div class="row" data-a="pickCourse" data-id="${esc(c.id)}"><div class="main"><b>${esc(c.name)}</b><span>${c.nHoles} hoyos${c.noGeo ? ' · sin mapa' : ''}${c.lastPlayed ? ' · último ' + fmtDate(c.lastPlayed) : ''}</span></div><span class="chev">›</span></div>`).join('') : empty('Aún no has guardado ningún campo. Tras elegir uno queda guardado, también para jugar sin cobertura.')}</div>
+   <p class="note">Datos de campos de OpenStreetMap. La RFEG no publica CR/slope en un formato que la app pueda leer, así que se introducen una vez por campo y tee y quedan guardados.</p>`;
+}
+function groupView() {
+  const g = U.groupPick;
+  return `<div class="card"><h3>${esc(g.item.name)}</h3><p class="muted">Este campo tiene varios recorridos. ¿Cuál vas a jugar?</p>
+   ${g.parsed.groups.map((x, i) => `<div class="row" data-a="chooseGroup" data-id="${i}"><div class="main"><b>${esc(x.name || 'Recorrido ' + (i + 1))}</b><span>${x.holes.length} hoyos</span></div><span class="chev">›</span></div>`).join('')}
+   <div class="btns"><button class="btn ghost" data-a="cancelSetup">Cancelar</button></div></div>`;
+}
+function setupRange(su, c) { return rangeOf(c, c.nHoles === 9 ? 'all' : su.range); }
+function setupRating(su, c) {
+  const t = (c.tees[su.tee] = c.tees[su.tee] || {});
+  if (c.nHoles === 18 && su.range === 'front') return (t.f = t.f || {});
+  if (c.nHoles === 18 && su.range === 'back') return (t.b = t.b || {});
+  return t;
+}
+function phText(su, c) {
+  const range = setupRange(su, c), rs = setupRating(su, c), n = range[1] - range[0];
+  if (!rs.cr || !rs.slope) return 'Introduce CR y slope para calcular tu hándicap de juego.';
+  const par = c.holes.slice(range[0], range[1]).reduce((s, h) => s + h.par, 0), hi = hiAt(su.pid, su.date);
+  return `Hándicap de juego: ${courseHcp(hi, { cr: +rs.cr, slope: +rs.slope }, par, n)}  ·  índice ${hi.toFixed(1)} · par ${par}`;
+}
+function setupView() {
+  const su = U.su, c = C[su.cid]; if (!c) { U.su = null; return pickerView(); }
+  const rs = setupRating(su, c);
+  const warns = [];
+  if (c.noGeo) warns.push('OpenStreetMap no tiene los hoyos de este campo: no habrá mapa ni distancias, pero sí tarjeta y estadísticas.');
+  if (c.siMissing) warns.push('Faltan los índices de dificultad (HCP) de los hoyos: ponlos desde «Editar hoyos» (están en la tarjeta del campo).');
+  if (c.parMissing && !c.noGeo) warns.push('Algunos pares no estaban en el mapa y se han puesto a 4: revísalos en «Editar hoyos».');
+  return `<div class="card"><div class="label">${su.mode === 'past' ? 'Tarjeta pasada' : 'Nueva ronda'}</div><h3 style="margin-bottom:4px">${esc(c.name)}</h3>
+    <div class="muted">${c.nHoles} hoyos detectados · <a href="#" data-a="setN" data-id="${c.nHoles === 18 ? 9 : 18}">son ${c.nHoles === 18 ? 9 : 18}</a> · <a href="#" data-a="editHoles">Editar hoyos</a></div>
+    ${warns.map(w => `<div class="msg">${esc(w)}</div>`).join('')}</div>
+   <div class="card">
+    ${S.players.length > 1 ? `<label class="f"><span>Jugador</span><select data-f="su" data-k="pid">${S.players.map(p => `<option value="${p.id}" ${p.id === su.pid ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>` : ''}
+    <label class="f"><span>Fecha</span><input type="date" data-f="su" data-k="date" value="${su.date}"></label>
+    ${c.nHoles === 18 ? `<div class="label">Recorrido</div><div class="seg" style="margin-bottom:12px">${[['all', '18 hoyos'], ['front', 'Primeros 9'], ['back', 'Últimos 9']].map(([k, l]) => `<button class="${su.range === k ? 'on' : ''}" data-a="setRange" data-id="${k}">${l}</button>`).join('')}</div>` : ''}
+    <div class="label">Salida (barras)</div>
+    <div class="tees">${D.tees.map(([k, l, col]) => `<button class="tee ${su.tee === k ? 'on' : ''}" data-a="setTee" data-id="${k}"><i style="background:${col}"></i>${l}</button>`).join('')}</div>
+    <div class="grid2" style="margin-top:12px"><label class="f"><span>Course Rating (CR)</span><input inputmode="decimal" data-f="rate" data-k="cr" value="${rs.cr != null ? String(rs.cr).replace('.', ',') : ''}" placeholder="71,5"></label>
+    <label class="f"><span>Slope</span><input inputmode="numeric" data-f="rate" data-k="slope" value="${rs.slope != null ? rs.slope : ''}" placeholder="130"></label></div>
+    <p class="note">CR y slope de estas barras${c.nHoles === 18 && su.range !== 'all' ? ' para esos 9 hoyos' : ''}: están en la tarjeta del campo o en rfegolf.es. Se guardan para la próxima vez.</p>
+    <div class="board slim" id="phl">${esc(phText(su, c))}</div>
+    <div class="btns"><button class="btn ghost" data-a="cancelSetup">Cambiar de campo</button><button class="btn gold" data-a="startRound">${su.mode === 'past' ? 'Rellenar tarjeta' : 'Empezar ronda'}</button></div></div>`;
+}
+
+/* --- Ronda --- */
+function roundView() {
+  const r = curRound(); if (!r) { U.round = null; return pickerView(); }
+  const c = C[r.courseId], p = playerOf(r.playerId);
+  if (!c || !p) return empty('Falta el campo o el jugador de esta tarjeta.') + `<div class="btns"><button class="btn ghost" data-a="closeRound">Volver</button></div>`;
+  const hi = r.hiPlay != null && !r.done ? r.hiPlay : hiAt(p.id, r.date, r.id), k = calcRound(r, c, hi), t = teeInfo(r.tee);
+  const [a, b] = r.range;
+  const head = `<div class="rhead"><div><div class="serif rtitle">${esc(c.name)}</div><div class="muted"><span class="teedot" style="background:${t[2]}"></span>${t[1]} · ${esc(p.name)} · hándicap de juego ${k && k.ch != null ? k.ch : '–'}</div></div><button class="btn ghost sm" data-a="closeRound">✕</button></div>
+    <div class="seg" style="margin:10px 0"><button class="${U.view === 'hole' ? 'on' : ''}" data-a="setView" data-id="hole">Hoyo</button><button class="${U.view === 'card' ? 'on' : ''}" data-a="setView" data-id="card">Tarjeta</button></div>`;
+  return head + (U.view === 'hole' ? holeView(r, c, k, a, b) : cardView(r, c, k, a, b));
+}
+function summaryHtml(k) {
+  return `<div class="board slim"><div class="tiles4">${[['Golpes', k.n ? k.gross : '–'], ['Vs par', k.n ? fmtPar(k.vs) : '–'], ['Stableford', k.n ? k.sf : '–'], ['Putts', k.pn ? k.putts : '–']].map(([l, v]) => `<div><div class="serif big">${v}</div><div class="label">${l}</div></div>`).join('')}</div>
+   <div class="sub" style="text-align:center">${k.total === 18 ? `Out ${k.out || '–'} · In ${k.inn || '–'} · ` : ''}Calles ${k.fn ? k.fh + '/' + k.fn : '–'} · GIR ${k.gn ? k.gh + '/' + k.gn : '–'}${k.diff != null ? ' · Diferencial ' + k.diff.toFixed(1) : ' · ' + k.n + '/' + k.total + ' hoyos'}</div></div>`;
+}
+const shortClub = c => c.type === 'Driver' ? 'Dr' : c.type === 'Hierro' ? 'H' + (c.label || '') : c.type === 'Híbrido' ? 'Hb' + (c.label || '') : c.type === 'Madera' ? (c.label || 'Mad') : c.label || c.type;
+function holeView(r, c, k, a, b) {
+  const i = U.hole, h = r.holes[i], hc = c.holes[i];
+  if (!hc) return '';
+  const g = girOf(h, hc.par);
+  const sis = c.holes.slice(a, b).map(x => x.si).sort((x, y) => x - y), n = b - a;
+  const rc = k && k.ch > 0 ? Math.floor(k.ch / n) + ((k.ch % n) >= sis.indexOf(hc.si) + 1 ? 1 : 0) : 0;
+  const ctr = (lab, key, val) => `<div class="ctr"><div class="label">${lab}</div><div class="counter"><button data-a="dec" data-id="${key}">−</button><div class="cv">${val == null ? '–' : val}</div><button data-a="inc" data-id="${key}">+</button></div></div>`;
+  const bag = S.clubs.filter(x => x.inBag && x.type !== 'Putter').sort(clubSort);
+  const used = (h.clubs || []).map(id => S.clubs.find(x => x.id === id)).filter(Boolean);
+  const len = hc.line ? hc.len : '';
+  return `${summaryHtml(k)}
+  <div class="chips">${Array.from({ length: b - a }, (_, j) => a + j).map(j => `<button class="${j === i ? 'cur' : (r.holes[j].s != null ? 'done' : '')}" data-a="gh" data-id="${j}">${j + 1}</button>`).join('')}</div>
+  ${c.noGeo || !hc.line ? '' : `<div class="distboard"><div><b id="d-f">–</b><span>Frente</span></div><div class="c"><b id="d-c">–</b><span>Centro</span></div><div><b id="d-b">–</b><span>Fondo</span></div></div>
+   <div id="mapslot" class="mapslot"></div><div class="maptools"><span id="gpsinfo" class="muted"></span><button class="btn ghost sm" data-a="toggleBase">Mapa/Satélite</button></div>
+   <div id="sugg"></div><div id="hzl" class="hzl"></div><div id="tgt" class="note" style="margin:4px 0 8px"></div>`}
+  <div class="card"><div class="hhead"><div class="hnum">Hoyo ${i + 1}</div><div class="muted">Par ${hc.par} · HCP ${hc.si}${len ? ' · ' + len + ' m' : ''}${rc ? '<br>' + '● '.repeat(rc) + (rc > 1 ? rc + ' golpes' : '1 golpe') + ' recibido' + (rc > 1 ? 's' : '') : ''}</div></div>
+   <div class="ctrs">${ctr('Golpes', 's', h.s)}${ctr('Putts', 'p', h.p)}</div>
+   <div class="center serif ${h.s != null && h.s < hc.par ? 'under' : ''}" style="height:22px">${h.s != null ? scoreName(h.s, hc.par) : ''}</div>
+   ${hc.par > 3 ? `<div class="label center" style="margin:10px 0 6px">Calle</div><div class="seg"><button class="${h.f === 'left' ? 'on' : ''}" data-a="fw" data-id="left">◀ Izquierda</button><button class="${h.f === 'hit' ? 'on' : ''}" data-a="fw" data-id="hit">● En calle</button><button class="${h.f === 'right' ? 'on' : ''}" data-a="fw" data-id="right">Derecha ▶</button></div>` : ''}
+   <div class="label center" style="margin:12px 0 6px">Green en regulación${h.g == null && g != null ? ' (auto)' : ''}</div>
+   <div class="seg"><button class="${g === true ? 'on' : ''}" data-a="girTog" data-id="1">Sí</button><button class="${g === false ? 'on' : ''}" data-a="girTog" data-id="0">No</button><button data-a="girTog" data-id="auto">Auto</button></div>
+   <div class="label center" style="margin:12px 0 6px">Palos usados <span class="muted">(opcional)</span></div>
+   ${bag.length ? `<div class="clubchips">${bag.map(x => `<button data-a="useClub" data-id="${x.id}">${esc(shortClub(x))}</button>`).join('')}</div>` : '<div class="note center">Añade palos a tu bolsa para anotarlos aquí.</div>'}
+   ${used.length ? `<div class="usedrow">${used.map(x => esc(shortClub(x))).join(' → ')} <button class="btn ghost sm" data-a="undoClub">↩</button></div>` : ''}
+   <div class="btns"><button class="btn ghost" data-a="prevHole">‹ Anterior</button><button class="btn" data-a="nextHole">${i === b - 1 ? 'Revisar tarjeta' : 'Siguiente ›'}</button></div></div>`;
+}
+function scoreName(s, par) { const d = s - par; if (s === 1) return 'Hoyo en uno'; if (d <= -3) return 'Albatros'; return { '-2': 'Eagle', '-1': 'Birdie', '0': 'Par', '1': 'Bogey', '2': 'Doble bogey' }[d] || '+' + d; }
+function cardView(r, c, k, a, b) {
+  const rows = [];
+  for (let i = a; i < b; i++) {
+    const h = r.holes[i], hc = c.holes[i];
+    rows.push(`<tr><td>${i + 1}</td><td>${hc.par}</td><td>${hc.si}</td>
+    <td><input type="number" inputmode="numeric" min="1" max="20" data-f="cell" data-i="${i}" data-k="s" value="${h.s == null ? '' : h.s}"></td>
+    <td><input type="number" inputmode="numeric" min="0" max="10" data-f="cell" data-i="${i}" data-k="p" value="${h.p == null ? '' : h.p}"></td>
+    <td>${hc.par > 3 ? `<select data-f="cell" data-i="${i}" data-k="f">${[['', '–'], ['hit', '●'], ['left', '◀'], ['right', '▶']].map(([v, l]) => `<option value="${v}" ${(h.f || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>` : '·'}</td>
+    <td><select data-f="cell" data-i="${i}" data-k="g">${[['', 'auto'], ['1', '✓'], ['0', '✗']].map(([v, l]) => `<option value="${v}" ${(h.g == null ? '' : (h.g ? '1' : '0')) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></td></tr>`);
+  }
+  return `<div id="sum">${summaryHtml(k)}</div><div class="card" style="padding:6px"><table class="sc"><tr><th>H</th><th>Par</th><th>HCP</th><th>Golpes</th><th>Putts</th><th>Calle</th><th>GIR</th></tr>${rows.join('')}</table></div>
+   <div class="card"><div class="btns" style="margin-top:0"><button class="btn gold" data-a="saveRound">Guardar tarjeta</button></div>
+   <div class="btns">${delBtn('delRound', r.id, 'Eliminar tarjeta')}</div>
+   <p class="note" style="margin-bottom:0">${k && k.diff == null ? 'La tarjeta incompleta (o sin CR/slope) no cuenta para el hándicap.' : 'Esta tarjeta cuenta para tu hándicap.'}</p></div>`;
+}
+
+/* --- Hándicap --- */
+function viewHcp() {
+  const p = activeP(); if (!p) return empty('Crea primero un jugador.');
+  const s = ser(p.id), st = stats(p.id), used = bestIdx(s.diffs), w = whs(s.diffs.length);
+  const pts = [{ v: p.hi }].concat(s.rs.map(x => ({ v: x.after })));
+  let chart = '<p class="note">La gráfica aparece cuando hay al menos una tarjeta guardada.</p>';
+  if (pts.length > 1) {
+    const W = 320, H = 150, P = 24, vs = pts.map(x => x.v), mn = Math.min(...vs) - 1, mx = Math.max(...vs) + 1;
+    const X = i => P + (W - 2 * P) * (i / (pts.length - 1)), Y = v => H - P - (H - 2 * P) * ((v - mn) / (mx - mn || 1));
+    chart = `<svg viewBox="0 0 ${W} ${H}" style="width:100%"><line x1="${P}" y1="${H - P}" x2="${W - P}" y2="${H - P}" stroke="#d9d2b8"/>
+      <polyline fill="none" stroke="#c9a227" stroke-width="2.5" points="${pts.map((x, i) => X(i) + ',' + Y(x.v)).join(' ')}"/>
+      ${pts.map((x, i) => `<circle cx="${X(i)}" cy="${Y(x.v)}" r="4" fill="#006747"/>`).join('')}
+      <text x="${P}" y="${Y(pts[0].v) - 8}" font-size="11" fill="#04372a">${pts[0].v.toFixed(1)}</text>
+      <text x="${W - P}" y="${Y(pts[pts.length - 1].v) - 8}" font-size="11" text-anchor="end" fill="#04372a">${pts[pts.length - 1].v.toFixed(1)}</text></svg>`;
+  }
+  const list = s.rs.slice().reverse(), off = s.all.length - s.diffs.length;
+  return `<div class="board"><div class="label">${esc(p.name)}</div><div class="hi">${s.hi.toFixed(1)}<small>índice actual</small></div>
+    <div class="sub">Inicial ${p.hi.toFixed(1)}${p.hiDate ? ' (' + fmtDate(p.hiDate) + ')' : ''} · ${s.diffs.length} tarjetas válidas${w ? ' · se promedian las ' + w[0] + ' mejores' + (w[1] ? ' con ajuste ' + w[1].toFixed(1) : '') : ''}</div></div>
+   <div class="card"><h3>Evolución</h3>${chart}</div>
+   <div class="tiles" style="margin-bottom:14px"><div class="tile"><b>${st.avg == null ? '–' : st.avg}</b><span>Media golpes</span></div><div class="tile"><b>${st.fw != null ? st.fw + '%' : '–'}</b><span>Calles</span></div><div class="tile"><b>${st.gir != null ? st.gir + '%' : '–'}</b><span>GIR</span></div></div>
+   <div class="card"><h3>Tarjetas y diferenciales</h3>${list.length ? list.map(x => `<div class="row" data-a="openRound" data-id="${x.r.id}"><span class="teedot" style="background:${teeInfo(x.r.tee)[2]}"></span><div class="main"><b>${esc(x.c.name)}</b><span>${fmtDate(x.r.date)} · ${x.k.diff != null ? 'AGS ' + x.k.ags : 'no cuenta (incompleta o sin CR/slope)'}</span></div>
+     ${x.k.diff != null ? `<div class="num">${x.k.diff.toFixed(1)}</div><div class="dotu">${(() => { const rel = x.dpos - off; return rel >= 0 && used.includes(rel) ? '●' : ''; })()}</div>` : ''}</div>`).join('') : empty('Sin tarjetas todavía.')}
+    <p class="note">● = diferencial usado. Diferencial = (113 ÷ slope) × (golpes ajustados − CR); golpes limitados a doble bogey neto. En 9 hoyos se suma el diferencial esperado de los otros 9 (0,52 × índice + 1,2). Estimación orientativa: el hándicap oficial lo emite la RFEG.</p></div>`;
+}
+
+/* --- Jugadores --- */
+function viewPlayers() {
+  return `<div class="card"><h3>Jugadores</h3>${S.players.length ? S.players.map(p => { const st = stats(p.id); return `<div class="row" style="cursor:default"><div class="main"><b>${esc(p.name)}${p.id === S.active ? ' ✦' : ''}</b><span>Inicial ${p.hi.toFixed(1)} · Actual ${st.hi.toFixed(1)} · ${st.n} tarjetas${p.lic ? ' · Lic. ' + esc(p.lic) : ''}</span></div>
+     <button class="btn ghost sm" data-a="pickPlayer" data-id="${p.id}">Elegir</button><button class="btn ghost sm" data-a="editPlayer" data-id="${p.id}">Editar</button></div>`; }).join('') : empty('No hay jugadores.')}
+   <div class="btns"><button class="btn" data-a="newPlayer">+ Añadir jugador</button></div></div>
+   <div class="card"><h3>Copia de seguridad</h3><p class="note">Los datos viven en este dispositivo. Descarga una copia para no perderlos o para pasarlos a otro móvil.</p>
+    <div class="btns"><button class="btn ghost" data-a="exportData">Descargar copia</button><label class="btn ghost" style="text-align:center;cursor:pointer">Importar<input type="file" accept="application/json" data-f="import" hidden></label></div></div>`;
+}
+
+/* --- Bolsa --- */
+const clubSort = (a, b) => D.types.indexOf(a.type) - D.types.indexOf(b.type) || ((num(a.loft) == null ? 99 : num(a.loft)) - (num(b.loft) == null ? 99 : num(b.loft)));
+const clubTitle = c => (c.type + ' ' + (c.label || '')).trim();
+function usage(id) { let n = 0; S.rounds.forEach(r => r.holes.forEach(h => { (h.clubs || []).forEach(x => { if (x === id) n++; }); })); return n; }
+function clubCard(c) {
+  const sh = [c.shaft, c.flex, c.weight ? c.weight + ' g' : ''].filter(Boolean).join(' · ');
+  const pills = [c.loft ? c.loft + '° loft' : '', c.length ? c.length + '″' : '', c.lie ? c.lie + '° lie' : '', c.grip ? 'Grip ' + c.grip : '', c.carry ? c.carry + ' m carry' : ''].filter(Boolean);
+  const u = usage(c.id);
+  return `<div class="club"><div class="badge">${esc(c.label || c.type[0])}</div><div class="info"><b>${esc(clubTitle(c))}</b><div class="muted">${esc([c.brand, c.model].filter(Boolean).join(' '))}</div>
+   ${sh ? `<div class="muted">Varilla: ${esc(sh)}</div>` : ''}<div>${pills.map(x => `<span class="pill">${esc(x)}</span>`).join('')}${u ? `<span class="pill g">${u} usos</span>` : ''}</div>${c.notes ? `<div class="note">${esc(c.notes)}</div>` : ''}
+   <div class="btns" style="margin-top:6px"><button class="btn ${c.inBag ? '' : 'ghost'} sm" data-a="toggleBag" data-id="${c.id}">${c.inBag ? 'En la bolsa ✓' : 'Meter en bolsa'}</button><button class="btn ghost sm" data-a="editClub" data-id="${c.id}">Editar</button></div></div></div>`;
+}
+function viewBag() {
+  const inBag = S.clubs.filter(c => c.inBag).sort(clubSort), rest = S.clubs.filter(c => !c.inBag).sort(clubSort);
+  return `<div class="board"><div class="label">Mi bolsa</div><div class="hi">${inBag.length}<small>/ 14 palos</small></div>${inBag.length > 14 ? '<div class="sub" style="color:var(--gold2)">⚠ Las reglas permiten un máximo de 14 palos.</div>' : ''}</div>
+   <div class="btns" style="margin:0 0 14px"><button class="btn gold" data-a="newIrons">+ Juego de hierros</button><button class="btn" data-a="newWedges">+ Wedges</button><button class="btn ghost" data-a="newClub">+ Palo suelto</button></div>
+   <div class="card"><h3>En la bolsa</h3>${inBag.length ? inBag.map(clubCard).join('') : empty('Tu bolsa está vacía. Añade palos y mételos en la bolsa.')}</div>
+   <div class="card"><h3>Armario</h3>${rest.length ? rest.map(clubCard).join('') : empty('No tienes más palos en el armario.')}</div>`;
+}
+const VIEWS = { home: viewHome, play: viewPlay, hcp: viewHcp, players: viewPlayers, bag: viewBag };
+
+/* ---------- Modales ---------- */
+const dl = (id, arr) => `<datalist id="${id}">${arr.map(x => `<option value="${esc(x)}">`).join('')}</datalist>`;
+const lst = (l, n, v, id, ph) => `<label class="f"><span>${l}</span><input name="${n}" list="${id}" value="${esc(v)}" placeholder="${esc(ph || '')}"></label>`;
+function modalHtml() {
+  const m = U.modal;
+  const wrap = (t, body, act) => `<div class="ov"><div class="md"><h3>${t}</h3>${body}<div class="mbtns"><button class="btn ghost" data-a="closeModal">Cancelar</button><button class="btn" data-a="${act}">Guardar</button></div>${m.del ? `<div class="btns">${m.del}</div>` : ''}</div></div>`;
+  const lists = dl('dl-b', D.brands) + dl('dl-s', D.shafts) + dl('dl-g', D.grips) + dl('dl-f', D.flexes);
+  if (m.type === 'player') {
+    const p = m.id ? playerOf(m.id) : { name: '', hi: '', lic: '', hiDate: today() };
+    m.del = m.id ? delBtn('delPlayer', m.id, 'Eliminar jugador y sus tarjetas') : '';
+    return wrap(m.id ? 'Editar jugador' : 'Nuevo jugador', fld('Nombre', 'name', p.name) + fld('Hándicap inicial (RFEG)', 'hi', p.hi === '' ? '' : String(p.hi).replace('.', ','), 'text', 'inputmode="decimal"') + fld('Fecha de ese hándicap', 'hiDate', p.hiDate || today(), 'date') + fld('Nº de licencia (opcional)', 'lic', p.lic || ''), 'savePlayer');
+  }
+  if (m.type === 'holes') {
+    const c = C[m.id];
+    return wrap('Hoyos de ' + esc(c.name), `<table class="sc"><tr><th>H</th><th>Par</th><th>HCP</th></tr>${c.holes.map((h, i) => `<tr><td>${i + 1}</td><td><input name="par${i}" type="number" value="${h.par}"></td><td><input name="si${i}" type="number" value="${h.si}"></td></tr>`).join('')}</table>
+      <p class="note">El HCP (1–${c.nHoles === 9 ? 9 : 18}) es el índice de dificultad de cada hoyo, sin repetir. Está en la tarjeta del campo.</p>`, 'saveHoles');
+  }
+  if (m.type === 'club') {
+    const c = m.id ? S.clubs.find(x => x.id === m.id) : { type: 'Driver', inBag: true };
+    m.del = m.id ? delBtn('delClub', m.id, 'Eliminar palo') : '';
+    return wrap(m.id ? 'Editar palo' : 'Nuevo palo', lists + sel('Tipo', 'type', D.types, c.type) + fld('Etiqueta (3W, 5, 7…)', 'label', c.label || '') + `<div class="grid2">${lst('Marca', 'brand', c.brand || '', 'dl-b')}${fld('Modelo', 'model', c.model || '')}</div>
+     <div class="grid3">${fld('Loft (°)', 'loft', c.loft || '', 'text', 'inputmode="decimal"')}${fld('Longitud (″)', 'length', c.length || '', 'text', 'inputmode="decimal"')}${fld('Lie (°)', 'lie', c.lie || '', 'text', 'inputmode="decimal"')}</div>
+     ${lst('Varilla', 'shaft', c.shaft || '', 'dl-s')}<div class="grid2">${lst('Flex', 'flex', c.flex || '', 'dl-f')}${fld('Peso varilla (g)', 'weight', c.weight || '', 'text', 'inputmode="numeric"')}</div>
+     <div class="grid2">${lst('Grip', 'grip', c.grip || '', 'dl-g')}${fld('Carry medio (m)', 'carry', c.carry || '', 'text', 'inputmode="numeric"')}</div>
+     <label class="f"><span>Notas</span><textarea name="notes" rows="2">${esc(c.notes || '')}</textarea></label>
+     <label class="f"><span><input type="checkbox" name="inBag" ${c.inBag ? 'checked' : ''}> En la bolsa</span></label>`, 'saveClub');
+  }
+  if (m.type === 'irons') {
+    return wrap('Juego de hierros', lists + `<div class="grid2">${lst('Marca', 'brand', '', 'dl-b')}${fld('Modelo', 'model', '')}</div>
+     <div class="grid2">${sel('Del (el más largo)', 'from', D.ironRange, '4')}${sel('Al (el más corto)', 'to', D.ironRange, 'PW')}</div>
+     ${lst('Varilla', 'shaft', '', 'dl-s')}<div class="grid2">${lst('Flex', 'flex', '', 'dl-f')}${lst('Grip', 'grip', '', 'dl-g')}</div>
+     <label class="f"><span>Lofts (opcional, del más largo al más corto, separados por coma)</span><input name="lofts" placeholder="21, 24, 27, 31, 35, 39, 43, 47"></label>
+     <p class="note">Se crean todos los hierros del rango con la misma marca, modelo y varilla, y entran en la bolsa. Luego puedes editar cualquiera.</p>`, 'saveIrons');
+  }
+  if (m.type === 'wedges') {
+    return wrap('Wedges', lists + `<div class="grid2">${lst('Marca', 'brand', '', 'dl-b')}${fld('Modelo', 'model', '')}</div>
+     <label class="f"><span>Lofts (separados por coma)</span><input name="lofts" placeholder="50, 54, 58"></label>${lst('Varilla', 'shaft', '', 'dl-s')}<div class="grid2">${lst('Flex', 'flex', '', 'dl-f')}${lst('Grip', 'grip', '', 'dl-g')}</div>`, 'saveWedges');
+  }
+  return '';
+}
+const mv = n => { const e = document.querySelector('.md [name="' + n + '"]'); return e ? (e.type === 'checkbox' ? e.checked : e.value) : ''; };
+
+/* ---------- Acciones ---------- */
+function newClubObj(o) { return Object.assign({ id: uid(), type: 'Hierro', label: '', brand: '', model: '', loft: '', length: '', lie: '', shaft: '', flex: '', weight: '', grip: '', carry: '', notes: '', inBag: true }, o); }
+function setHole(fn) {
+  const r = curRound(), c = curCourse(); if (!r) return;
+  const h = r.holes[U.hole]; if (!h.clubs) h.clubs = [];
+  fn(h, c.holes[U.hole]); save(); render();
+}
+async function loadCourse(item) {
+  U.loading = 'Descargando el campo de OpenStreetMap…'; U.msg = ''; render();
+  try {
+    const els = await Osm.fetchFeatures(item.bb);
+    const parsed = Osm.parse(els);
+    U.loading = null;
+    if (parsed.groups.length > 1) { U.groupPick = { item, parsed }; render(); return; }
+    finishLoad(item, parsed, parsed.groups[0]);
+  } catch (e) { U.loading = null; U.msg = e.message; render(); }
+}
+function finishLoad(item, parsed, group) {
+  let c;
+  if (group) c = Osm.build(item, group, parsed.feats);
+  else c = { id: item.id, name: item.name, lat: item.lat, lon: item.lon, nHoles: 18, holes: Osm.blankHoles(18), tees: {}, noGeo: true, siMissing: false, parMissing: false, fetched: Date.now() };
+  if (C[item.id] && C[item.id].tees) c.tees = C[item.id].tees;
+  C[item.id] = c; saveC(); U.groupPick = null; openSetup(item.id);
+}
+function openSetup(cid) {
+  const c = C[cid];
+  U.su = { cid, tee: S.lastTee || 'yellow', date: today(), range: 'all', pid: (activeP() || {}).id, mode: U.mode };
+  U.results = null; U.msg = ''; render(); window.scrollTo(0, 0);
+}
+const A = {
+  tab(id) { U.tab = id; U.msg = ''; render(); window.scrollTo(0, 0); },
+  goPlay(id) { U.mode = id; U.tab = 'play'; U.round = null; U.su = null; render(); window.scrollTo(0, 0); },
+  setPlayMode(id) { U.mode = id; render(); },
+  firstPlayer() {
+    const n = $('[name=name]').value.trim(), h = num($('[name=hi]').value);
+    if (!n || h == null) { U.msg = 'Indica tu nombre y tu hándicap.'; render(); return; }
+    const p = { id: uid(), name: n, hi: Math.min(54, h), hiDate: today(), lic: '' };
+    S.players.push(p); S.active = p.id; U.msg = ''; save(); render();
+  },
+  newPlayer() { U.modal = { type: 'player' }; render(); },
+  editPlayer(id) { U.modal = { type: 'player', id }; render(); },
+  savePlayer() {
+    const n = mv('name').trim(), h = num(mv('hi')); if (!n || h == null) return;
+    if (U.modal.id) Object.assign(playerOf(U.modal.id), { name: n, hi: Math.min(54, h), hiDate: mv('hiDate'), lic: mv('lic') });
+    else { const p = { id: uid(), name: n, hi: Math.min(54, h), hiDate: mv('hiDate'), lic: mv('lic') }; S.players.push(p); if (!S.active) S.active = p.id; }
+    U.modal = null; save(); render();
+  },
+  delPlayer(id) { S.players = S.players.filter(p => p.id !== id); S.rounds = S.rounds.filter(r => r.playerId !== id); if (S.active === id) S.active = S.players[0] ? S.players[0].id : null; U.modal = null; U.round = null; save(); render(); },
+  pickPlayer(id) { S.active = id; U.round = null; save(); render(); },
+  closeModal() { U.modal = null; render(); },
+  /* selector de campo */
+  async findNearby() {
+    U.loading = 'Buscando tu ubicación…'; U.msg = ''; render();
+    try {
+      const pos = await getPos(); U.loading = 'Buscando campos en 25 km…'; render();
+      U.results = await Osm.nearby(pos[0], pos[1], 25000); U.resultsTitle = 'Campos cerca de ti';
+    } catch (e) { U.msg = e.message; }
+    U.loading = null; render();
+  },
+  async doSearch() {
+    const q = ($('#q') ? $('#q').value : U.q).trim(); U.q = q; if (!q) return;
+    U.loading = 'Buscando…'; U.msg = ''; render();
+    try { U.results = await Osm.search(q); U.resultsTitle = 'Resultados'; } catch (e) { U.msg = e.message; }
+    U.loading = null; render();
+  },
+  pickCourse(id) {
+    if (C[id]) { openSetup(id); return; }
+    const item = (U.results || []).find(x => x.id === id); if (item) loadCourse(item);
+  },
+  chooseGroup(i) { const g = U.groupPick; finishLoad(g.item, g.parsed, g.parsed.groups[+i]); },
+  cancelSetup() { U.su = null; U.groupPick = null; render(); },
+  setTee(id) { U.su.tee = id; render(); },
+  setRange(id) { U.su.range = id; render(); },
+  setN(id, ev) {
+    const c = C[U.su.cid], n = +id; if (n === c.nHoles) return;
+    c.nHoles = n; c.holes = c.holes.slice(0, n);
+    while (c.holes.length < n) c.holes.push(Osm.blankHoles(n)[c.holes.length]);
+    if (n === 9) U.su.range = 'all'; saveC(); render();
+  },
+  editHoles() { U.modal = { type: 'holes', id: U.su.cid }; render(); },
+  saveHoles() {
+    const c = C[U.modal.id];
+    c.holes.forEach((h, i) => { h.par = Math.max(3, Math.min(6, parseInt(mv('par' + i)) || 4)); h.si = parseInt(mv('si' + i)) || (i + 1); });
+    c.siMissing = false; c.parMissing = false; U.modal = null; saveC(); render();
+  },
+  startRound() {
+    const su = U.su, c = C[su.cid]; if (!c || !su.pid) return;
+    const rs = setupRating(su, c);
+    if (!rs.cr || !rs.slope) { U.msg = 'Introduce el CR y el slope de esas barras para poder calcular el hándicap de juego.'; render(); return; }
+    const range = setupRange(su, c);
+    const hi = hiAt(su.pid, su.date);
+    const r = { id: uid(), playerId: su.pid, courseId: c.id, tee: su.tee, date: su.date, range, done: false, hiPlay: hi,
+      holes: Array.from({ length: c.nHoles }, () => ({ s: null, p: null, f: null, g: null, clubs: [] })) };
+    S.rounds.push(r); S.lastTee = su.tee; c.lastPlayed = su.date; save(); saveC();
+    U.round = r.id; U.su = null; U.msg = ''; U.hole = range[0]; U.view = su.mode === 'past' ? 'card' : 'hole'; U.target = null; U.manual = null;
+    if (su.mode !== 'past') gpsStart();
+    render(); window.scrollTo(0, 0);
+  },
+  openRound(id) {
+    const r = S.rounds.find(x => x.id === id); if (!r || !C[r.courseId]) { U.msg = 'El campo de esta tarjeta ya no está guardado.'; render(); return; }
+    U.round = id; U.tab = 'play'; U.view = r.done ? 'card' : 'hole'; U.su = null; U.msg = '';
+    const i = r.holes.findIndex((h, j) => j >= r.range[0] && j < r.range[1] && h.s == null);
+    U.hole = i < 0 ? r.range[0] : i;
+    if (!r.done) gpsStart();
+    render(); window.scrollTo(0, 0);
+  },
+  closeRound() { U.round = null; gpsStop(); render(); },
+  setView(id) { U.view = id; render(); window.scrollTo(0, 0); },
+  gh(id) { U.hole = +id; U.target = null; render(); },
+  prevHole() { const r = curRound(); U.hole = Math.max(r.range[0], U.hole - 1); U.target = null; render(); window.scrollTo(0, 0); },
+  nextHole() { const r = curRound(); if (U.hole >= r.range[1] - 1) U.view = 'card'; else U.hole++; U.target = null; render(); window.scrollTo(0, 0); },
+  inc(k) { setHole((h, hc) => { if (h[k] == null) h[k] = k === 's' ? hc.par : 2; else h[k] = Math.min(k === 's' ? 20 : 10, h[k] + 1); if (k === 'p' && h.s != null && h.p > h.s) h.s = h.p; }); },
+  dec(k) { setHole(h => { if (h[k] == null) return; h[k]--; if (h[k] < (k === 's' ? 1 : 0)) h[k] = null; }); },
+  fw(id) { setHole(h => { h.f = h.f === id ? null : id; }); },
+  girTog(id) { setHole(h => { h.g = id === 'auto' ? null : id === '1'; }); },
+  useClub(id) { setHole(h => { h.clubs.push(id); }); },
+  undoClub() { setHole(h => { h.clubs.pop(); }); },
+  toggleBase() { toggleBase(); },
+  saveRound() { const r = curRound(); if (!r) return; r.done = true; save(); U.round = null; gpsStop(); U.tab = 'hcp'; render(); window.scrollTo(0, 0); },
+  delRound(id) { S.rounds = S.rounds.filter(r => r.id !== id); U.round = null; gpsStop(); save(); render(); },
+  /* bolsa */
+  newClub() { U.modal = { type: 'club' }; render(); },
+  newIrons() { U.modal = { type: 'irons' }; render(); },
+  newWedges() { U.modal = { type: 'wedges' }; render(); },
+  editClub(id) { U.modal = { type: 'club', id }; render(); },
+  saveClub() {
+    const o = { type: mv('type'), label: mv('label').trim(), brand: mv('brand').trim(), model: mv('model').trim(), loft: mv('loft'), length: mv('length'), lie: mv('lie'), shaft: mv('shaft').trim(), flex: mv('flex').trim(), weight: mv('weight'), grip: mv('grip').trim(), carry: mv('carry'), notes: mv('notes').trim(), inBag: mv('inBag') };
+    if (U.modal.id) Object.assign(S.clubs.find(c => c.id === U.modal.id), o); else S.clubs.push(newClubObj(o));
+    U.modal = null; save(); render();
+  },
+  saveIrons() {
+    const rng = D.ironRange, a = rng.indexOf(mv('from')), b = rng.indexOf(mv('to'));
+    if (a < 0 || b < a) { U.msg = 'El rango de hierros no es válido (del más largo al más corto).'; U.modal = null; render(); return; }
+    const lofts = mv('lofts').split(',').map(s => s.trim());
+    const base = { brand: mv('brand').trim(), model: mv('model').trim(), shaft: mv('shaft').trim(), flex: mv('flex').trim(), grip: mv('grip').trim() };
+    rng.slice(a, b + 1).forEach((l, i) => S.clubs.push(newClubObj(Object.assign({ type: 'Hierro', label: l, loft: lofts[i] || '' }, base))));
+    U.modal = null; save(); render();
+  },
+  saveWedges() {
+    const lofts = mv('lofts').split(',').map(s => s.trim()).filter(Boolean);
+    const base = { brand: mv('brand').trim(), model: mv('model').trim(), shaft: mv('shaft').trim(), flex: mv('flex').trim(), grip: mv('grip').trim() };
+    lofts.forEach(l => S.clubs.push(newClubObj(Object.assign({ type: 'Wedge', label: l + '°', loft: l }, base))));
+    U.modal = null; save(); render();
+  },
+  delClub(id) { S.clubs = S.clubs.filter(c => c.id !== id); U.modal = null; save(); render(); },
+  toggleBag(id) { const c = S.clubs.find(x => x.id === id); c.inBag = !c.inBag; save(); render(); },
+  exportData() {
+    const blob = new Blob([JSON.stringify({ state: S, courses: C }, null, 1)], { type: 'application/json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'magnolia-links-' + today() + '.json'; document.body.appendChild(a); a.click(); a.remove();
+  }
+};
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-a]'); if (!b) return;
+  const a = b.dataset.a, id = b.dataset.id, prev = U.confirm;
+  if (b.tagName === 'A') e.preventDefault();
+  U.confirm = null;
+  if (/^del/.test(a) && prev !== a + id) { U.confirm = a + id; render(); return; }
+  if (A[a]) A[a](id);
+});
+document.addEventListener('change', e => {
+  const t = e.target, f = t.dataset && t.dataset.f; if (!f) return;
+  if (f === 'active') { S.active = t.value; U.round = null; save(); render(); }
+  else if (f === 'q') U.q = t.value;
+  else if (f === 'su') { U.su[t.dataset.k] = t.value; render(); }
+  else if (f === 'rate') {
+    const su = U.su, c = C[su.cid], rs = setupRating(su, c), v = num(t.value);
+    rs[t.dataset.k] = v; saveC(); const e2 = $('#phl'); if (e2) e2.textContent = phText(su, c);
+  } else if (f === 'cell') {
+    const r = curRound(); if (!r) return;
+    const h = r.holes[+t.dataset.i], k = t.dataset.k; let v = t.value;
+    if (k === 's' || k === 'p') { v = v === '' ? null : Math.max(k === 's' ? 1 : 0, parseInt(v)); if (v != null && isNaN(v)) v = null; }
+    else if (k === 'f') v = v || null; else v = v === '' ? null : v === '1';
+    h[k] = v; save();
+    const c = C[r.courseId], k2 = calcRound(r, c, r.hiPlay != null ? r.hiPlay : hiAt(r.playerId, r.date, r.id)); $('#sum').innerHTML = summaryHtml(k2);
+  } else if (f === 'import') {
+    const file = t.files[0]; if (!file) return;
+    file.text().then(txt => {
+      const d = JSON.parse(txt);
+      if (d.state && Array.isArray(d.state.players)) { S = d.state; C = d.courses || {}; save(); saveC(); U.msg = 'Copia importada.'; render(); }
+      else { U.msg = 'El archivo no parece una copia de Magnolia Links.'; render(); }
+    }).catch(() => { U.msg = 'No se pudo leer el archivo.'; render(); });
+  }
+});
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'q') A.doSearch(); });
+
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+window.__ML = { S: () => S, C: () => C, U, GPS, A, render };   // útil para pruebas
+render();
+})();
