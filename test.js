@@ -31,4 +31,9 @@ assert.strictEqual(course2.nHoles,9);assert.strictEqual(course2.holes[0].par,4);
 assert(course2.siMissing&&course2.parMissing===false||course2.parMissing===false);
 const rEst={range:[0,18],tee:'white',holes:r.holes};const kE=L.calcRound(rEst,course,18.4);
 assert(kE.est&&kE.ch===18&&kE.diff!=null,JSON.stringify([kE.est,kE.ch,kE.diff]));
+// 9 hoyos jugados dos veces (Zarauz): rating 18 = 68.1/119, par 68 → índice 18.4: ch=round(18.4*119/113+0.1)=19
+const z={nHoles:9,tees:{yellow:{cr:68.1,slope:119,f:{cr:34,slope:119}}},holes:[3,4,3,3,4,4,5,4,4].map((par,i)=>({par,si:[6,4,3,8,9,7,2,1,5][i]}))};
+const rz={range:[0,18],tee:'yellow',holes:Array.from({length:18},()=>({s:6,p:2}))};
+const kz=L.calcRound(rz,z,18.4);assert.strictEqual(kz.par,68);assert.strictEqual(kz.ch,19);assert(!kz.est&&kz.complete,JSON.stringify(kz));
+const rz9={range:[0,9],tee:'yellow',holes:rz.holes};const kz9=L.calcRound(rz9,z,18.4);assert(!kz9.est&&kz9.par===34,'9h');
 console.log('OK todo',course2.holes.map(h=>[h.n,h.par,h.si,h.len]));

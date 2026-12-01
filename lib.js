@@ -97,15 +97,18 @@ function indexFrom(diffs) {
 }
 const girOf = (h, par) => h.g != null ? h.g : (h.s != null && h.p != null ? (h.s - h.p) <= par - 2 : null);
 
-// rating (CR/slope) aplicable a una ronda según el recorrido jugado
+// hoyo del campo para la posición i de la ronda (en campos de 9 hoyos jugados dos veces, i = 0..17)
+const holeAt = (course, i) => course.holes[i % course.nHoles];
+// rating (CR/slope) aplicable a una ronda según el recorrido jugado.
+// Campo de 18: t = 18 hoyos, t.f / t.b = primeros / últimos 9.  Campo de 9: t = 18 hoyos (2 vueltas), t.f = 9 hoyos.
 function ratingFor(course, r) {
   const t = course.tees && course.tees[r.tee];
   if (!t) return null;
   const n = r.range[1] - r.range[0];
   let x = null;
-  if (course.nHoles === 18 && n === 18) x = t;
-  else if (course.nHoles === 18 && n === 9) x = r.range[0] === 0 ? t.f : t.b;
-  else if (course.nHoles === 9 && n === 9) x = t;
+  if (n === 18) x = t;
+  else if (n === 9 && course.nHoles === 18) x = r.range[0] === 0 ? t.f : t.b;
+  else if (n === 9 && course.nHoles === 9) x = t.f;
   if (!x || !x.cr || !x.slope) return null;
   return { cr: +x.cr, slope: +x.slope };
 }
@@ -117,16 +120,18 @@ function calcRound(r, course, hi) {
   if (!course) return null;
   const [a, b] = r.range, n = b - a;
   const idxs = []; for (let i = a; i < b; i++) idxs.push(i);
-  const par = idxs.reduce((s, i) => s + (course.holes[i] ? course.holes[i].par : 4), 0);
+  const par = idxs.reduce((s, i) => s + (holeAt(course, i) ? holeAt(course, i).par : 4), 0);
   // sin CR/slope se estima con CR = par y slope 113: el hándicap de juego es el índice redondeado
   let rating = ratingFor(course, r), est = false;
   if (!rating) { rating = { cr: par, slope: 113 }; est = true; }
   const ch = courseHcp(hi, rating, par, n);
-  const sis = idxs.map(i => course.holes[i].si).sort((x, y) => x - y);
+  // índice de dificultad efectivo; en 9 hoyos jugados dos veces: 1.ª vuelta impares, 2.ª pares
+  const siEff = i => { const si = holeAt(course, i).si; return course.nHoles === 9 && n === 18 ? (i < 9 ? 2 * si - 1 : 2 * si) : si; };
+  const sis = idxs.map(siEff).sort((x, y) => x - y);
   const k = { rating, est, ch, par, n: 0, gross: 0, ags: 0, sf: 0, putts: 0, pn: 0, fh: 0, fn: 0, gh: 0, gn: 0, parPlayed: 0, out: 0, inn: 0, total: n };
   idxs.forEach(i => {
-    const hc = course.holes[i], h = r.holes[i] || {};
-    const rank = sis.indexOf(hc.si) + 1;
+    const hc = holeAt(course, i), h = r.holes[i] || {};
+    const rank = sis.indexOf(siEff(i)) + 1;
     const rc = ch == null || ch <= 0 ? 0 : Math.floor(ch / n) + ((ch % n) >= rank ? 1 : 0);
     if (h.s != null) {
       k.n++; k.gross += h.s; k.parPlayed += hc.par;
@@ -169,7 +174,7 @@ function series(player, rounds, getCourse, filter) {
   return { rs: out, hi, diffs: diffs.slice(-20), all: diffs };
 }
 
-const api = { r1, hav, projector, centroid, distToPolyline, pathLength, pointInPoly, nearFar, greenDist,
+const api = { holeAt, r1, hav, projector, centroid, distToPolyline, pathLength, pointInPoly, nearFar, greenDist,
   whs, bestIdx, indexFrom, girOf, ratingFor, courseHcp, calcRound, series };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Lib = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -39,7 +39,10 @@ function stats(pid) {
   });
   return { n: s.rs.length, avg: gc ? r1(gs / gc) : null, fw: fn ? Math.round(100 * fh / fn) : null, gir: gn ? Math.round(100 * gh / gn) : null, putts: pc ? r1(pt / pc) : null, hi: s.hi };
 }
-const rangeOf = (c, key) => key === 'front' ? [0, 9] : key === 'back' ? [9, 18] : [0, c.nHoles];
+const rangeOf = (c, key) => key === 'front' ? [0, 9] : key === 'back' ? [9, 18] : key === 'double' ? [0, 18] : [0, c.nHoles];
+const holeAt = (c, i) => Lib.holeAt(c, i);
+const siEff = (c, n, i) => { const si = holeAt(c, i).si; return c.nHoles === 9 && n === 18 ? (i < 9 ? 2 * si - 1 : 2 * si) : si; };
+function normSi9(c) { if (c.nHoles !== 9) return; c.holes.map((h, i) => [h.si, i]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).forEach(([, i], r) => { c.holes[i].si = r + 1; }); }
 const teeInfo = k => D.tees.find(t => t[0] === k) || D.tees[1];
 
 /* ---------- GPS ---------- */
@@ -90,7 +93,7 @@ function curCourse() { const r = curRound(); return r ? C[r.courseId] : null; }
 function drawHole() {
   if (!MAP.map) return;
   const c = curCourse(); if (!c) return;
-  const h = c.holes[U.hole];
+  const h = holeAt(c, U.hole);
   if (MAP.layer) MAP.layer.remove();
   MAP.layer = L.layerGroup().addTo(MAP.map);
   if (MAP.tgt) { MAP.tgt.remove(); MAP.tgt = null; }
@@ -122,7 +125,7 @@ function updateMe() {
   }
 }
 function setPoint(kind, ll) {
-  const c = curCourse(), h = c.holes[U.hole];
+  const c = curCourse(), h = holeAt(c, U.hole);
   if (kind === 'green') h.green = { c: ll, poly: null }; else h.teePt = ll;
   const tee = h.teePt || (h.line && h.line[0]);
   if (tee && h.green) { h.line = [tee, h.green.c]; h.len = Math.round(hav(tee, h.green.c)); }
@@ -142,7 +145,7 @@ function onMapClick(ll) {
 function updateLive() {
   const c = curCourse(), r = curRound();
   if (!c || !r || U.tab !== 'play' || U.view !== 'hole') return;
-  const h = c.holes[U.hole], p = curPos();
+  const h = holeAt(c, U.hole), p = curPos();
   const set = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
   updateMe();
   const gp = $('#gpsinfo');
@@ -166,7 +169,7 @@ function updateLive() {
     sg.innerHTML = '';
     if (p) {
       const [a, b] = r.range; let best = -1, bd = 70;
-      for (let i = a; i < b; i++) { const hh = c.holes[i]; if (hh && hh.line) { const d = distToPolyline(p, hh.line); if (d < bd) { bd = d; best = i; } } }
+      for (let i = a; i < b; i++) { const hh = holeAt(c, i); if (hh && hh.line) { const d = distToPolyline(p, hh.line); if (d < bd) { bd = d; best = i; } } }
       if (best >= 0 && best !== U.hole) sg.innerHTML = `<button class="btn gold sm" data-a="gh" data-id="${best}">¿Estás en el hoyo ${best + 1}? Cambiar</button>`;
     }
   }
@@ -217,7 +220,7 @@ function viewHome() {
   if (!p) return `<div class="board"><div class="label">Bienvenido</div><h2 style="margin:6px 0 4px;font-size:28px">Tu club, en el bolsillo</h2>
     <p style="margin:0 0 14px;color:#cfe3da">Crea tu primer jugador con tu hándicap oficial de la RFEG como punto de partida.</p></div>
     <div class="card">${fld('Nombre', 'name', '')}${fld('Hándicap inicial (RFEG)', 'hi', '', 'text', 'inputmode="decimal" placeholder="p. ej. 18,4"')}
-    <p class="note">Cópialo de tu app RFEG o de <a href="https://www.rfegolf.es" target="_blank" rel="noopener">rfegolf.es</a>. La app no puede consultarlo sola: la RFEG no tiene una consulta pública que un navegador pueda leer.</p>
+    <p class="note">Búscalo en <a href="https://rfegolf.es/aprende-mejora/consulta-handicap" target="_blank" rel="noopener">la consulta de hándicap de la RFEG</a> y escríbelo aquí. Al editar el jugador luego, podrás pegar el resultado y la app extrae licencia y hándicap.</p>
     <button class="btn block" data-a="firstPlayer">Comenzar</button></div>`;
   const s = ser(p.id), st = stats(p.id), delta = r1(s.hi - p.hi);
   const draft = S.rounds.find(r => r.playerId === p.id && !r.done);
@@ -256,6 +259,7 @@ function pickerView() {
     ${U.loading ? `<div class="loading">${esc(U.loading)}</div>` : ''}
     ${U.results ? `<div class="label" style="margin-top:12px">${esc(U.resultsTitle)}</div>${U.results.length ? U.results.map(x => `<div class="row" data-a="pickCourse" data-id="${esc(x.id)}"><div class="main"><b>${esc(x.name)}</b><span>${x.dist != null ? (x.dist / 1000).toFixed(1) + ' km' : esc(x.sub || '')}${C[x.id] ? ' · ✓ guardado' : ''}</span></div><span class="chev">›</span></div>`).join('') : empty('Sin resultados. Prueba con otro nombre o amplía la búsqueda.')}` : ''}
    </div>
+   ${COURSE_DB.filter(d => !C[d.id]).length ? `<div class="card"><h3>Campos precargados</h3>${COURSE_DB.filter(d => !C[d.id]).map(d => `<div class="row" data-a="pickDb" data-id="${d.id}"><div class="main"><b>${esc(d.name)}</b><span>${d.nHoles} hoyos · con CR/slope</span></div><span class="chev">›</span></div>`).join('')}</div>` : ''}
    <div class="card"><h3>Mis campos</h3>${mine.length ? mine.map(c => `<div class="row" data-a="pickCourse" data-id="${esc(c.id)}"><div class="main"><b>${esc(c.name)}</b><span>${c.nHoles} hoyos${c.noGeo ? ' · sin mapa' : ''}${c.lastPlayed ? ' · último ' + fmtDate(c.lastPlayed) : ''}</span></div><span class="chev">›</span></div>`).join('') : empty('Aún no has guardado ningún campo. Tras elegir uno queda guardado, también para jugar sin cobertura.')}</div>
    <p class="note">Datos de campos de OpenStreetMap. La RFEG no publica CR/slope en un formato que la app pueda leer, así que se introducen una vez por campo y tee y quedan guardados.</p>`;
 }
@@ -265,9 +269,10 @@ function groupView() {
    ${g.parsed.groups.map((x, i) => `<div class="row" data-a="chooseGroup" data-id="${i}"><div class="main"><b>${esc(x.name || 'Recorrido ' + (i + 1))}</b><span>${x.holes.length} hoyos</span></div><span class="chev">›</span></div>`).join('')}
    <div class="btns"><button class="btn ghost" data-a="cancelSetup">Cancelar</button></div></div>`;
 }
-function setupRange(su, c) { return rangeOf(c, c.nHoles === 9 ? 'all' : su.range); }
+function setupRange(su, c) { return rangeOf(c, c.nHoles === 9 ? (su.range === 'double' ? 'double' : 'all') : su.range); }
 function setupRating(su, c) {
   const t = (c.tees[su.tee] = c.tees[su.tee] || {});
+  if (c.nHoles === 9 && su.range !== 'double') return (t.f = t.f || {});
   if (c.nHoles === 18 && su.range === 'front') return (t.f = t.f || {});
   if (c.nHoles === 18 && su.range === 'back') return (t.b = t.b || {});
   return t;
@@ -275,7 +280,7 @@ function setupRating(su, c) {
 function phText(su, c) {
   const range = setupRange(su, c), rs = setupRating(su, c), n = range[1] - range[0];
   if (!rs.cr || !rs.slope) return `Sin CR/slope: hándicap de juego = tu índice, ${Math.round(n === 18 ? hiAt(su.pid, su.date) : hiAt(su.pid, su.date) / 2)} golpes (estimado), repartidos por el HCP de cada hoyo.`;
-  const par = c.holes.slice(range[0], range[1]).reduce((s, h) => s + h.par, 0), hi = hiAt(su.pid, su.date);
+  let par = 0; for (let i = range[0]; i < range[1]; i++) par += holeAt(c, i).par; const hi = hiAt(su.pid, su.date);
   return `Hándicap de juego: ${courseHcp(hi, { cr: +rs.cr, slope: +rs.slope }, par, n)}  ·  índice ${hi.toFixed(1)} · par ${par}`;
 }
 function setupView() {
@@ -287,16 +292,17 @@ function setupView() {
   if (c.parMissing && !c.noGeo) warns.push('Algunos pares no estaban en el mapa y se han puesto a 4: revísalos en «Editar hoyos».');
   return `<div class="card"><div class="label">${su.mode === 'past' ? 'Tarjeta pasada' : 'Nueva ronda'}</div><h3 style="margin-bottom:4px">${esc(c.name)}</h3>
     <div class="muted">${c.nHoles} hoyos detectados · <a href="#" data-a="setN" data-id="${c.nHoles === 18 ? 9 : 18}">son ${c.nHoles === 18 ? 9 : 18}</a> · <a href="#" data-a="editHoles">Editar hoyos</a></div>
-    ${warns.map(w => `<div class="msg">${esc(w)}</div>`).join('')}</div>
+    ${warns.map(w => `<div class="msg">${esc(w)}</div>`).join('')}
+    ${c.dbId ? `<div class="note" style="margin-top:8px">📋 Datos precargados de webs de terceros (no oficiales): contrástalos con tu tarjeta. ${esc(c.dbNote)}</div>` : ''}</div>
    <div class="card">
     ${S.players.length > 1 ? `<label class="f"><span>Jugador</span><select data-f="su" data-k="pid">${S.players.map(p => `<option value="${p.id}" ${p.id === su.pid ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>` : ''}
     <label class="f"><span>Fecha</span><input type="date" data-f="su" data-k="date" value="${su.date}"></label>
-    ${c.nHoles === 18 ? `<div class="label">Recorrido</div><div class="seg" style="margin-bottom:12px">${[['all', '18 hoyos'], ['front', 'Primeros 9'], ['back', 'Últimos 9']].map(([k, l]) => `<button class="${su.range === k ? 'on' : ''}" data-a="setRange" data-id="${k}">${l}</button>`).join('')}</div>` : ''}
+    ${c.nHoles === 18 || c.nHoles === 9 ? `<div class="label">Recorrido</div><div class="seg" style="margin-bottom:12px">${(c.nHoles === 9 ? [['all', '9 hoyos'], ['double', '18 hoyos (2 vueltas)']] : [['all', '18 hoyos'], ['front', 'Primeros 9'], ['back', 'Últimos 9']]).map(([k, l]) => `<button class="${su.range === k ? 'on' : ''}" data-a="setRange" data-id="${k}">${l}</button>`).join('')}</div>` : ''}
     <div class="label">Salida (barras)</div>
     <div class="tees">${D.tees.map(([k, l, col]) => `<button class="tee ${su.tee === k ? 'on' : ''}" data-a="setTee" data-id="${k}"><i style="background:${col}"></i>${l}</button>`).join('')}</div>
     <div class="grid2" style="margin-top:12px"><label class="f"><span>Course Rating (CR)</span><input inputmode="decimal" data-f="rate" data-k="cr" value="${rs.cr != null ? String(rs.cr).replace('.', ',') : ''}" placeholder="71,5"></label>
     <label class="f"><span>Slope</span><input inputmode="numeric" data-f="rate" data-k="slope" value="${rs.slope != null ? rs.slope : ''}" placeholder="130"></label></div>
-    <p class="note">CR y slope (opcionales) de estas barras${c.nHoles === 18 && su.range !== 'all' ? ' para esos 9 hoyos' : ''}: están en la tarjeta del campo. Se guardan para la próxima vez. Si los dejas vacíos, se usa tu índice como hándicap de juego y la tarjeta cuenta como <b>estimada</b>; al poner el slope más tarde, todo se recalcula solo.</p>
+    <p class="note">CR y slope (opcionales) de estas barras${su.range === 'double' ? ' a 18 hoyos' : (setupRange(su, c)[1] - setupRange(su, c)[0] === 9 ? ' para esos 9 hoyos' : '')}: están en la tarjeta del campo. Se guardan para la próxima vez. Si los dejas vacíos, se usa tu índice como hándicap de juego y la tarjeta cuenta como <b>estimada</b>; al poner el slope más tarde, todo se recalcula solo.</p>
     <div class="board slim" id="phl">${esc(phText(su, c))}</div>
     <div class="btns"><button class="btn ghost" data-a="cancelSetup">Cambiar de campo</button><button class="btn gold" data-a="startRound">${su.mode === 'past' ? 'Rellenar tarjeta' : 'Empezar ronda'}</button></div></div>`;
 }
@@ -318,11 +324,11 @@ function summaryHtml(k) {
 }
 const shortClub = c => c.type === 'Driver' ? 'Dr' : c.type === 'Hierro' ? 'H' + (c.label || '') : c.type === 'Híbrido' ? 'Hb' + (c.label || '') : c.type === 'Madera' ? (c.label || 'Mad') : c.label || c.type;
 function holeView(r, c, k, a, b) {
-  const i = U.hole, h = r.holes[i], hc = c.holes[i];
+  const i = U.hole, h = r.holes[i], hc = holeAt(c, i);
   if (!hc) return '';
   const g = girOf(h, hc.par);
-  const sis = c.holes.slice(a, b).map(x => x.si).sort((x, y) => x - y), n = b - a;
-  const rc = k && k.ch > 0 ? Math.floor(k.ch / n) + ((k.ch % n) >= sis.indexOf(hc.si) + 1 ? 1 : 0) : 0;
+  const n = b - a, sis = Array.from({ length: n }, (_, j) => siEff(c, n, a + j)).sort((x, y) => x - y);
+  const rc = k && k.ch > 0 ? Math.floor(k.ch / n) + ((k.ch % n) >= sis.indexOf(siEff(c, n, i)) + 1 ? 1 : 0) : 0;
   const ctr = (lab, key, val) => `<div class="ctr"><div class="label">${lab}</div><div class="counter"><button data-a="dec" data-id="${key}">−</button><div class="cv">${val == null ? '–' : val}</div><button data-a="inc" data-id="${key}">+</button></div></div>`;
   const bag = S.clubs.filter(x => x.inBag && x.type !== 'Putter').sort(clubSort);
   const used = (h.clubs || []).map(id => S.clubs.find(x => x.id === id)).filter(Boolean);
@@ -351,7 +357,7 @@ function scoreName(s, par) { const d = s - par; if (s === 1) return 'Hoyo en uno
 function cardView(r, c, k, a, b) {
   const rows = [];
   for (let i = a; i < b; i++) {
-    const h = r.holes[i], hc = c.holes[i];
+    const h = r.holes[i], hc = holeAt(c, i);
     rows.push(`<tr><td>${i + 1}</td><td>${hc.par}</td><td>${hc.si}</td>
     <td><input type="number" inputmode="numeric" min="1" max="20" data-f="cell" data-i="${i}" data-k="s" value="${h.s == null ? '' : h.s}"></td>
     <td><input type="number" inputmode="numeric" min="0" max="10" data-f="cell" data-i="${i}" data-k="p" value="${h.p == null ? '' : h.p}"></td>
@@ -429,7 +435,8 @@ function modalHtml() {
   if (m.type === 'player') {
     const p = m.id ? playerOf(m.id) : { name: '', hi: '', lic: '', hiDate: today() };
     m.del = m.id ? delBtn('delPlayer', m.id, 'Eliminar jugador y sus tarjetas') : '';
-    return wrap(m.id ? 'Editar jugador' : 'Nuevo jugador', fld('Nombre', 'name', p.name) + fld('Hándicap inicial (RFEG)', 'hi', p.hi === '' ? '' : String(p.hi).replace('.', ','), 'text', 'inputmode="decimal"') + fld('Fecha de ese hándicap', 'hiDate', p.hiDate || today(), 'date') + fld('Nº de licencia (opcional)', 'lic', p.lic || ''), 'savePlayer');
+    return wrap(m.id ? 'Editar jugador' : 'Nuevo jugador', fld('Nombre', 'name', p.name) + fld('Hándicap inicial (RFEG)', 'hi', p.hi === '' ? '' : String(p.hi).replace('.', ','), 'text', 'inputmode="decimal"') + fld('Fecha de ese hándicap', 'hiDate', p.hiDate || today(), 'date') + fld('Nº de licencia (opcional)', 'lic', p.lic || '') + `<div class="note">Busca tu nombre o licencia en <a href="https://rfegolf.es/aprende-mejora/consulta-handicap" target="_blank" rel="noopener">la consulta de hándicap de la RFEG</a>, copia el resultado y pégalo aquí:</div>
+     <label class="f"><textarea name="paste" rows="2" placeholder="Pega aquí el texto del resultado"></textarea></label><button class="btn ghost sm" data-a="parseRfeg">Detectar licencia y hándicap</button><div id="parsed" class="note" style="margin:6px 0 10px"></div>`, 'savePlayer');
   }
   if (m.type === 'holes') {
     const c = C[m.id];
@@ -466,26 +473,42 @@ function newClubObj(o) { return Object.assign({ id: uid(), type: 'Hierro', label
 function setHole(fn) {
   const r = curRound(), c = curCourse(); if (!r) return;
   const h = r.holes[U.hole]; if (!h.clubs) h.clubs = [];
-  fn(h, c.holes[U.hole]); save(); render();
+  fn(h, holeAt(c, U.hole)); save(); render();
 }
 async function loadCourse(item) {
-  U.loading = 'Descargando el campo de OpenStreetMap…'; U.msg = ''; render();
+  const db = CourseDB.match(item);
+  if (db) item = Object.assign({}, item, { id: db.id, name: item.name || db.name });
+  U.loading = 'Descargando el campo…'; U.msg = ''; render();
   try {
+    if (!item.bb) {   // campo precargado: se busca su contorno real en OpenStreetMap
+      let found = null;
+      try {
+        const near = await Osm.nearby(item.lat, item.lon, 6000), n = CourseDB.norm(db ? db.alias[0] : item.name);
+        found = near.find(x => CourseDB.norm(x.name).includes(n)) || near.filter(x => x.dist < 2500)[0];
+      } catch (e) {}
+      item = Object.assign({}, item, found ? { bb: found.bb, lat: found.lat, lon: found.lon } : { bb: [item.lat - 0.02, item.lon - 0.026, item.lat + 0.02, item.lon + 0.026] });
+    }
     let parsed = Osm.parse(await Osm.fetchFeatures(item.bb));
     if (!parsed.groups.length) {   // reintento con un área mayor por si el contorno del campo es pequeño
       U.loading = 'Ampliando la búsqueda de hoyos…'; render();
       const w = 0.01; parsed = Osm.parse(await Osm.fetchFeatures([item.lat - w, item.lon - w * 1.3, item.lat + w, item.lon + w * 1.3]));
     }
     U.loading = null;
-    if (parsed.groups.length > 1) { U.groupPick = { item, parsed }; render(); return; }
-    finishLoad(item, parsed, parsed.groups[0]);
-  } catch (e) { U.loading = null; U.msg = e.message; render(); }
+    if (parsed.groups.length > 1) { U.groupPick = { item, parsed, db }; render(); return; }
+    finishLoad(item, parsed, parsed.groups[0], db);
+  } catch (e) {
+    U.loading = null;
+    if (db) { finishLoad(item, { groups: [], feats: [] }, null, db); U.msg = 'No hay conexión con OpenStreetMap: se abre el campo solo con sus datos (sin mapa por ahora).'; render(); return; }
+    U.msg = e.message; render();
+  }
 }
-function finishLoad(item, parsed, group) {
+function finishLoad(item, parsed, group, db) {
   let c;
   if (group) c = Osm.build(item, group, parsed.feats);
   else c = { id: item.id, name: item.name, lat: item.lat, lon: item.lon, nHoles: 18, holes: Osm.blankHoles(18), tees: {}, noGeo: true, siMissing: false, parMissing: false, fetched: Date.now() };
   if (C[item.id] && C[item.id].tees) c.tees = C[item.id].tees;
+  if (db) CourseDB.apply(c, db);
+  normSi9(c);
   C[item.id] = c; saveC(); U.groupPick = null; openSetup(item.id);
 }
 function openSetup(cid) {
@@ -514,26 +537,39 @@ const A = {
   delPlayer(id) { S.players = S.players.filter(p => p.id !== id); S.rounds = S.rounds.filter(r => r.playerId !== id); if (S.active === id) S.active = S.players[0] ? S.players[0].id : null; U.modal = null; U.round = null; save(); render(); },
   pickPlayer(id) { S.active = id; U.round = null; save(); render(); },
   closeModal() { U.modal = null; render(); },
+  parseRfeg() {
+    const t = mv('paste'), out = [], set = (n, v) => { const e = document.querySelector('.md [name="' + n + '"]'); if (e) e.value = v; };
+    const h = /h[aá]ndicap[^0-9+\-]{0,30}([+\-]?\d{1,2}[.,]\d)/i.exec(t);
+    if (h) { let n = parseFloat(h[1].replace(',', '.')); if (h[1][0] === '+') n = -Math.abs(n); set('hi', String(n).replace('.', ',')); out.push('hándicap ' + String(n).replace('.', ',')); }
+    const l = /licencia[^A-Za-z0-9]{0,12}([A-Za-z0-9]{4,14})/i.exec(t);
+    if (l) { set('lic', l[1]); out.push('licencia ' + l[1]); }
+    const e = $('#parsed'); if (e) e.textContent = out.length ? 'Detectado: ' + out.join(' · ') + '. Revísalo antes de guardar.' : 'No reconozco hándicap ni licencia en ese texto. Escríbelos a mano.';
+  },
   /* selector de campo */
   async findNearby() {
     U.loading = 'Buscando tu ubicación…'; U.msg = ''; render();
     try {
       const pos = await getPos(); U.loading = 'Buscando campos en 25 km…'; render();
-      U.results = await Osm.nearby(pos[0], pos[1], 25000); U.resultsTitle = 'Campos cerca de ti';
+      const osm = (await Osm.nearby(pos[0], pos[1], 25000)).filter(x => !CourseDB.match(x));
+      const dbs = COURSE_DB.map(d => ({ id: d.id, name: d.name, sub: 'CR/slope precargados', lat: d.lat, lon: d.lon, bb: null, dist: Math.round(hav(pos, [d.lat, d.lon])) })).filter(x => x.dist <= 25000);
+      U.results = dbs.concat(osm).sort((a, b) => a.dist - b.dist); U.resultsTitle = 'Campos cerca de ti';
     } catch (e) { U.msg = e.message; }
     U.loading = null; render();
   },
   async doSearch() {
     const q = ($('#q') ? $('#q').value : U.q).trim(); U.q = q; if (!q) return;
     U.loading = 'Buscando…'; U.msg = ''; render();
-    try { U.results = await Osm.search(q); U.resultsTitle = 'Resultados'; } catch (e) { U.msg = e.message; }
+    const dbs = CourseDB.search(q).map(d => ({ id: d.id, name: d.name, sub: 'CR/slope precargados', lat: d.lat, lon: d.lon, bb: null }));
+    U.results = dbs; U.resultsTitle = 'Resultados';
+    try { U.results = dbs.concat((await Osm.search(q)).filter(x => !CourseDB.match(x))); } catch (e) { U.msg = e.message; }
     U.loading = null; render();
   },
   pickCourse(id) {
     if (C[id]) { openSetup(id); return; }
     const item = (U.results || []).find(x => x.id === id); if (item) loadCourse(item);
   },
-  chooseGroup(i) { const g = U.groupPick; finishLoad(g.item, g.parsed, g.parsed.groups[+i]); },
+  chooseGroup(i) { const g = U.groupPick; finishLoad(g.item, g.parsed, g.parsed.groups[+i], g.db); },
+  pickDb(id) { if (C[id]) { openSetup(id); return; } const d = COURSE_DB.find(x => x.id === id); if (d) loadCourse({ id: d.id, name: d.name, lat: d.lat, lon: d.lon, bb: null }); },
   cancelSetup() { U.su = null; U.groupPick = null; render(); },
   setTee(id) { U.su.tee = id; render(); },
   setRange(id) { U.su.range = id; render(); },
@@ -555,7 +591,7 @@ const A = {
     const range = setupRange(su, c);
     const hi = hiAt(su.pid, su.date);
     const r = { id: uid(), playerId: su.pid, courseId: c.id, tee: su.tee, date: su.date, range, done: false, hiPlay: hi,
-      holes: Array.from({ length: c.nHoles }, () => ({ s: null, p: null, f: null, g: null, clubs: [] })) };
+      holes: Array.from({ length: range[1] }, () => ({ s: null, p: null, f: null, g: null, clubs: [] })) };
     S.rounds.push(r); S.lastTee = su.tee; c.lastPlayed = su.date; save(); saveC();
     U.round = r.id; U.su = null; U.msg = ''; U.hole = range[0]; U.view = su.mode === 'past' ? 'card' : 'hole'; U.target = null; U.manual = null;
     if (su.mode !== 'past') gpsStart();
