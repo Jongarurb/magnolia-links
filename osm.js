@@ -113,6 +113,20 @@ function blankHoles(n) {
   return Array.from({ length: n }, (_, i) => ({ n: i + 1, par: 4, si: i + 1, len: 0, line: null, green: null, hz: [], fw: [], teePts: {} }));
 }
 
-const api = { nearby, search, fetchFeatures, parse, build, blankHoles };
+// localiza un campo por nombre/dirección con Nominatim; devuelve centro y contorno si lo hay
+async function geocode(queries) {
+  for (const q of queries) {
+    try {
+      const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 8000);
+      const res = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&q=' + encodeURIComponent(q), { headers: { 'Accept-Language': 'es' }, signal: ctl.signal });
+      clearTimeout(tm); if (!res.ok) continue;
+      const arr = await res.json();
+      const g = arr.find(x => x.type === 'golf_course') || arr.find(x => /golf/i.test((x.name || '') + ' ' + x.display_name));
+      if (g) { const bb = g.boundingbox ? [+g.boundingbox[0], +g.boundingbox[2], +g.boundingbox[1], +g.boundingbox[3]] : null; return { lat: +g.lat, lon: +g.lon, bb, isCourse: g.type === 'golf_course' && !!bb, name: g.name || '' }; }
+    } catch (e) {}
+  }
+  return null;
+}
+const api = { geocode, nearby, search, fetchFeatures, parse, build, blankHoles };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Osm = api;
 })(typeof window !== 'undefined' ? window : globalThis);

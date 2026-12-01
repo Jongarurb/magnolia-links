@@ -207,6 +207,9 @@ window.I18N_EXACT = [
 ['🖼 Añadir imagen del hoyo','🖼 Add hole image','🖼 Gehitu zuloaren irudia','🖼 Lochbild hinzufügen'],
 ['p. ej. foto de la tarjeta del campo','e.g. photo of the course scorecard','adib. zelaiaren txartelaren argazkia','z. B. Foto der Scorekarte'],
 ['No se pudo guardar la imagen.','Could not save the image.','Ezin izan da irudia gorde.','Bild konnte nicht gespeichert werden.'],
+['📍 Localizar campo','📍 Locate course','📍 Zelaia kokatu','📍 Platz lokalisieren'],
+['Localizando el campo…','Locating the course…','Zelaia kokatzen…','Platz wird lokalisiert…'],
+['No he podido localizar el campo (¿sin conexión?). Mueve el mapa con el dedo hasta el campo.','Could not locate the course (offline?). Drag the map to the course.','Ezin izan dut zelaia kokatu (konexiorik gabe?). Mugitu mapa hatzarekin zelaira.','Platz nicht gefunden (offline?). Verschiebe die Karte mit dem Finger zum Platz.'],
 ];
 window.I18N_PHRASE = [
 ['Hándicap de juego','Playing handicap','Jolas-hándicapa','Spielvorgabe'],

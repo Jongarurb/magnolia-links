@@ -468,7 +468,7 @@ function holeView(r, c, k, a, b) {
    ${!(hc.green && hc.green.c) ? '<div class="msg">Este hoyo no tiene green en el mapa. Márcalo una vez (queda guardado): toca «Marcar green» y luego el green en el mapa, o ponte en el green y usa «Mi posición = green».</div>' : ''}
    ${U.mark ? `<div class="msg">Toca en el mapa dónde está ${U.mark === 'green' ? 'el centro del green' : 'la salida'}. <a href="#" data-a="markMode" data-id="">Cancelar</a></div>` : ''}
    <div id="imgbar" class="btns tools"></div><input type="file" id="himg" accept="image/*" hidden>
-   <div class="btns tools"><button class="btn ghost sm" data-a="markMode" data-id="green">Marcar green</button><button class="btn ghost sm" data-a="markMode" data-id="tee">Marcar salida</button><button class="btn ghost sm" data-a="markHere" data-id="green">Mi posición = green</button></div>
+   <div class="btns tools"><button class="btn ghost sm" data-a="markMode" data-id="green">Marcar green</button><button class="btn ghost sm" data-a="markMode" data-id="tee">Marcar salida</button><button class="btn ghost sm" data-a="locate">📍 Localizar campo</button><button class="btn ghost sm" data-a="markHere" data-id="green">Mi posición = green</button></div>
    <div id="hzl" class="hzl"></div><div id="tgt" class="note" style="margin:4px 0 8px"></div>`}
   <div class="card"><div class="hhead"><div class="hnum">Hoyo ${i + 1}</div><div class="muted">Par ${hc.par} · HCP ${hc.si}${len ? ' · ' + len + ' m' : ''}${rc ? '<br>' + '● '.repeat(Math.min(rc, 6)) + ' ventaja: ' + rc + (rc > 1 ? ' golpes' : ' golpe') + '<br>objetivo neto: ' + (hc.par + rc) + ' golpes = ' + 2 + ' pts' : '<br>sin golpes de ventaja'}</div></div>
    <div class="ctrs">${ctr('Golpes', 's', h.s)}${ctr('Putts', 'p', h.p)}</div>
@@ -605,7 +605,12 @@ function setHole(fn) {
   fn(h, holeAt(c, U.hole)); save(); render();
 }
 async function fetchCourseData(item, db, onStep) {
-  if (!item.bb) item = Object.assign({}, item, { bb: [item.lat - 0.02, item.lon - 0.026, item.lat + 0.02, item.lon + 0.026] });   // campo precargado: caja directa, una sola consulta
+  let geo = null;
+  if (db && db.q) { if (onStep) onStep('Localizando el campo…'); geo = await Osm.geocode(db.q); }
+  if (geo) {
+    const bb = geo.isCourse ? [geo.bb[0] - .002, geo.bb[1] - .003, geo.bb[2] + .002, geo.bb[3] + .003] : [geo.lat - .012, geo.lon - .016, geo.lat + .012, geo.lon + .016];
+    item = Object.assign({}, item, { lat: geo.lat, lon: geo.lon, bb, geo: true });
+  } else if (!item.bb) item = Object.assign({}, item, { bb: [item.lat - 0.02, item.lon - 0.026, item.lat + 0.02, item.lon + 0.026] });
   let parsed = Osm.parse(await Osm.fetchFeatures(item.bb));
   if (!parsed.groups.length) {   // reintento con un área mayor
     if (onStep) onStep('Ampliando la búsqueda de hoyos…');
@@ -616,15 +621,17 @@ async function fetchCourseData(item, db, onStep) {
 async function loadCourse(item) {
   const db = CourseDB.match(item);
   if (db) item = Object.assign({}, item, { id: db.id, name: item.name || db.name });
-  if (C[item.id] && !C[item.id].noGeo) { openSetup(item.id); return; }   // ya guardado con mapa: abrir al instante
+  if (C[item.id] && (!C[item.id].noGeo || C[item.id].geo)) { openSetup(item.id); return; }   // ya guardado con mapa: abrir al instante
   U.loading = 'Descargando el campo…'; U.msg = ''; render();
   try {
     const r = await fetchCourseData(item, db, t => { U.loading = t; render(); });
     U.loading = null;
+    if (!r.parsed.groups.length && C[item.id]) { Object.assign(C[item.id], { lat: r.item.lat, lon: r.item.lon, geo: !!r.item.geo }); saveC(); openSetup(item.id); return; }
     if (r.parsed.groups.length > 1) { U.groupPick = { item: r.item, parsed: r.parsed, db }; render(); return; }
     finishLoad(r.item, r.parsed, r.parsed.groups[0], db);
   } catch (e) {
     U.loading = null;
+    if (C[item.id]) { openSetup(item.id); return; }
     if (db) { finishLoad(item, { groups: [], feats: [] }, null, db); U.msg = 'No hay conexión con OpenStreetMap: se abre el campo solo con sus datos (sin mapa por ahora).'; render(); return; }
     U.msg = e.message; render();
   }
@@ -638,10 +645,10 @@ async function prefetchDb() {
     if (C[db.id] && Date.now() - (C[db.id].pf || 0) < 864e5) continue;   // no insistir más de una vez al día
     try {
       const r = await fetchCourseData({ id: db.id, name: db.name, lat: db.lat, lon: db.lon }, db);
-      const g = r.parsed.groups; if (!g.length) { if (C[db.id]) C[db.id].pf = Date.now(); continue; }
+      const g = r.parsed.groups; if (!g.length) { if (C[db.id]) { Object.assign(C[db.id], { lat: r.item.lat, lon: r.item.lon, geo: !!r.item.geo, pf: Date.now() }); saveC(); } continue; }
       const c = Osm.build(r.item, g[0], r.parsed.feats);
       if (C[db.id] && C[db.id].tees) c.tees = C[db.id].tees;
-      CourseDB.apply(c, db); normSi9(c); c.pf = Date.now(); C[db.id] = c; saveC();
+      if (r.item.geo) c.geo = true; CourseDB.apply(c, db); normSi9(c); c.pf = Date.now(); C[db.id] = c; saveC();
       if (!U.su && !U.round && !U.loading && U.tab === 'play') render();
     } catch (e) {}
     await new Promise(r => setTimeout(r, 1500));
@@ -651,8 +658,9 @@ async function prefetchDb() {
 function finishLoad(item, parsed, group, db) {
   let c;
   if (group) c = Osm.build(item, group, parsed.feats);
-  else c = { id: item.id, name: item.name, lat: item.lat, lon: item.lon, nHoles: 18, holes: Osm.blankHoles(18), tees: {}, noGeo: true, siMissing: false, parMissing: false, fetched: Date.now() };
+  else c = { id: item.id, name: item.name, lat: item.lat, lon: item.lon, nHoles: 18, holes: Osm.blankHoles(18), tees: {}, noGeo: true, geo: !!item.geo, siMissing: false, parMissing: false, fetched: Date.now() };
   if (C[item.id] && C[item.id].tees) c.tees = C[item.id].tees;
+  if (item.geo) c.geo = true;
   if (db) CourseDB.apply(c, db);
   normSi9(c);
   C[item.id] = c; saveC(); U.groupPick = null; openSetup(item.id);
@@ -764,6 +772,14 @@ const A = {
   undoClub() { setHole(h => { h.clubs.pop(); }); },
   toggleBase() { toggleBase(); },
   toggleWhole() { toggleWhole(); },
+  async locate() {
+    const c = curCourse(); if (!c) return;
+    const db = CourseDB.match({ id: c.id, name: c.name, lat: c.lat, lon: c.lon });
+    setMapStatus('Localizando el campo…');
+    const g = await Osm.geocode((db && db.q) || [c.name + ' golf', c.name]);
+    if (!g) { setMapStatus('No he podido localizar el campo (¿sin conexión?). Mueve el mapa con el dedo hasta el campo.'); return; }
+    c.lat = g.lat; c.lon = g.lon; c.geo = true; saveC(); setMapStatus(''); ESQ.whole = false; esqFit(false);
+  },
   imgPick() { const f = $('#himg'); if (f) f.click(); },
   imgShow() { const v = $('#himgv'); if (v) v.style.display = v.style.display === 'none' ? 'block' : 'none'; },
   delImg() { const k = imgKey(); if (k) IMG.del(k).then(() => { U.confirm = null; render(); }); },
