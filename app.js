@@ -1,7 +1,7 @@
 /* Magnolia Links · aplicación */
 (function () {
 'use strict';
-const { hav, calcRound, girOf, courseHcp, ratingFor, whs, bestIdx, greenDist, nearFar, distToPolyline, r1 } = Lib;
+const { hav, calcRound, girOf, courseHcp, ratingFor, resolveRating, whs, bestIdx, greenDist, nearFar, distToPolyline, r1 } = Lib;
 const D = window.DATA;
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -405,10 +405,14 @@ function setupRating(su, c) {
   return t;
 }
 function phText(su, c) {
-  const range = setupRange(su, c), rs = setupRating(su, c), n = range[1] - range[0];
-  if (!rs.cr || !rs.slope) return `Sin CR/slope: hándicap de juego = tu índice, ${Math.round(n === 18 ? hiAt(su.pid, su.date) : hiAt(su.pid, su.date) / 2)} golpes (estimado), repartidos por el HCP de cada hoyo.`;
-  let par = 0; for (let i = range[0]; i < range[1]; i++) par += holeAt(c, i).par; const hi = hiAt(su.pid, su.date);
-  return `Hándicap de juego: ${courseHcp(hi, { cr: +rs.cr, slope: +rs.slope }, par, n)}  ·  índice ${hi.toFixed(1)} · par ${par}`;
+  const range = setupRange(su, c), rs = setupRating(su, c), n = range[1] - range[0], hi = hiAt(su.pid, su.date);
+  const est = `Sin CR/slope: hándicap de juego = tu índice, ${Math.round(n === 18 ? hi : hi / 2)} golpes (estimado), repartidos por el HCP de cada hoyo.`;
+  const base = rs.cr && rs.slope ? { cr: +rs.cr, slope: +rs.slope } : ratingFor(c, { tee: su.tee, range });
+  if (!base) return est;
+  let par = 0; for (let i = range[0]; i < range[1]; i++) par += holeAt(c, i).par;
+  const r = resolveRating(base, par, n);
+  if (!r.rating) return 'El CR/slope escrito no cuadra con el par (' + par + ') de ' + n + ' hoyos: se ignora. ' + est;
+  return `Hándicap de juego: ${courseHcp(hi, r.rating, par, n)}  ·  índice ${hi.toFixed(1)} · par ${par}` + (r.fixed || base.derived ? ` · CR de 18 hoyos convertido a ${r.rating.cr.toFixed(1)} para 9` : '');
 }
 function setupView() {
   const su = U.su, c = C[su.cid]; if (!c) { U.su = null; return pickerView(); }

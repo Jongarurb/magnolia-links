@@ -117,14 +117,20 @@ function ratingFor(course, r) {
 function courseHcp(hi, rating, par, n) {
   return Math.round((n === 18 ? hi : hi / 2) * rating.slope / 113 + (rating.cr - par));
 }
+// normaliza el CR/slope escrito: en 9 hoyos un CR > 50 es de 18 hoyos (se divide entre 2); un CR muy lejos del par se descarta
+function resolveRating(rating, par, n) {
+  let est = !!(rating && rating.derived), fixed = false;
+  if (rating && n === 9 && rating.cr > 50) { rating = { cr: rating.cr / 2, slope: rating.slope }; est = true; fixed = true; }
+  if (rating && Math.abs(rating.cr - par) > 8) rating = null;
+  return { rating, est, fixed };
+}
 function calcRound(r, course, hi) {
   if (!course) return null;
   const [a, b] = r.range, n = b - a;
   const idxs = []; for (let i = a; i < b; i++) idxs.push(i);
   const par = idxs.reduce((s, i) => s + (holeAt(course, i) ? holeAt(course, i).par : 4), 0);
   // sin CR/slope se estima con CR = par y slope 113: el hándicap de juego es el índice redondeado
-  let rating = ratingFor(course, r), est = !!(rating && rating.derived);
-  if (rating && Math.abs(rating.cr - par) > 8) rating = null;   // CR absurdo (p. ej. de 18 hoyos en un recorrido de 9): se ignora
+  const rr = resolveRating(ratingFor(course, r), par, n); let rating = rr.rating, est = rr.est;
   if (!rating) { rating = { cr: par, slope: 113 }; est = true; }
   const ch = courseHcp(hi, rating, par, n);
   // índice de dificultad efectivo; en 9 hoyos jugados dos veces: 1.ª vuelta impares, 2.ª pares
@@ -177,6 +183,6 @@ function series(player, rounds, getCourse, filter) {
 }
 
 const api = { holeAt, r1, hav, projector, centroid, distToPolyline, pathLength, pointInPoly, nearFar, greenDist,
-  whs, bestIdx, indexFrom, girOf, ratingFor, courseHcp, calcRound, series };
+  whs, bestIdx, indexFrom, girOf, ratingFor, resolveRating, courseHcp, calcRound, series };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Lib = api;
 })(typeof window !== 'undefined' ? window : globalThis);

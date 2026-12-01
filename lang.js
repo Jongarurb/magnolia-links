@@ -210,6 +210,7 @@ window.I18N_EXACT = [
 ['📍 Localizar campo','📍 Locate course','📍 Zelaia kokatu','📍 Platz lokalisieren'],
 ['Localizando el campo…','Locating the course…','Zelaia kokatzen…','Platz wird lokalisiert…'],
 ['No he podido localizar el campo (¿sin conexión?). Mueve el mapa con el dedo hasta el campo.','Could not locate the course (offline?). Drag the map to the course.','Ezin izan dut zelaia kokatu (konexiorik gabe?). Mugitu mapa hatzarekin zelaira.','Platz nicht gefunden (offline?). Verschiebe die Karte mit dem Finger zum Platz.'],
+['El CR/slope escrito no cuadra con el par (#) de # hoyos: se ignora. Sin CR/slope: hándicap de juego = tu índice, # golpes (estimado), repartidos por el HCP de cada hoyo.','The CR/slope entered does not fit the par (#) of # holes: it is ignored. No CR/slope: playing handicap = your index, # strokes (estimated), spread by each hole’s HCP.','Idatzitako CR/slope ez dator bat # zuloen parrarekin (#): baztertu egin da. CR/slope gabe: jolas-hándicapa = zure indizea, # kolpe (estimatua), zulo bakoitzaren HCParen arabera banatuta.','Der eingegebene CR/Slope passt nicht zum Par (#) von # Löchern: wird ignoriert. Ohne CR/Slope: Spielvorgabe = dein Index, # Schläge (geschätzt), verteilt nach dem HCP jedes Lochs.'],
 ];
 window.I18N_PHRASE = [
 ['Hándicap de juego','Playing handicap','Jolas-hándicapa','Spielvorgabe'],
@@ -228,6 +229,7 @@ window.I18N_PHRASE = [
 ['golpes','strokes','kolpe','Schläge'],
 ['ventaja:','advantage:','abantaila:','Vorgabe:'],['objetivo neto:','net target:','helburu garbia:','Netto-Ziel:'],['golpe','stroke','kolpe','Schlag'],[' pts',' pts',' pun.',' Pkt.'],
 ['estimado (sin CR/slope)','estimated (no CR/slope)','estimatua (CR/slope gabe)','geschätzt (ohne CR/Slope)'],['Diferencial','Differential','Diferentziala','Differential'],['Dif.','Diff.','Dif.','Diff.'],['SF ','SF ','SF ','SF '],
+[' · CR de 18 hoyos convertido a',' · 18-hole CR converted to',' · 18 zuloko CR bihurtuta:',' · 18-Loch-CR umgerechnet auf'],[' para 9',' for 9',' 9rako',' für 9'],
 ['Guardado','Saved','Gordeta','Gespeichert'],
 ['Detectado: hándicap','Detected: handicap','Detektatua: hándicapa','Erkannt: Handicap'],
 ['licencia','licence','lizentzia','Lizenz'],

@@ -37,3 +37,5 @@ const rz={range:[0,18],tee:'yellow',holes:Array.from({length:18},()=>({s:6,p:2})
 const kz=L.calcRound(rz,z,18.4);assert.strictEqual(kz.par,68);assert.strictEqual(kz.ch,19);assert(!kz.est&&kz.complete,JSON.stringify(kz));
 const rz9={range:[0,9],tee:'yellow',holes:rz.holes};const kz9=L.calcRound(rz9,z,18.4);assert(!kz9.est&&kz9.par===34,'9h');
 console.log('OK todo',course2.holes.map(h=>[h.n,h.par,h.si,h.len]));
+{ const Lb=require('./lib.js'); const r=Lb.resolveRating({cr:69.4,slope:139},35,9); console.assert(r.fixed && Math.abs(r.rating.cr-34.7)<1e-9,'18->9');
+  console.assert(Lb.courseHcp(9.3,r.rating,35,9)===5,'ch goiburu 9h'); console.assert(Lb.resolveRating({cr:120,slope:139},35,9).rating===null,'absurdo'); console.log('OK resolveRating'); }
