@@ -22,7 +22,7 @@ function save() { try { localStorage.setItem(KS, JSON.stringify(S)); } catch (e)
 function saveC() { try { localStorage.setItem(KC, JSON.stringify(C)); } catch (e) { U.msg = 'No se pudo guardar el campo (almacenamiento lleno).'; } }
 
 const U = { tab: 'home', mode: 'live', results: null, resultsTitle: '', loading: null, msg: '', su: null, round: null, view: 'hole', hole: 0,
-  modal: null, confirm: null, groupPick: null, target: null, manual: null, q: '' };
+  modal: null, confirm: null, groupPick: null, target: null, manual: null, q: '', mark: null };
 const GPS = { pos: null, acc: null, watch: null, err: null };
 
 const playerOf = id => S.players.find(p => p.id === id);
@@ -95,16 +95,20 @@ function drawHole() {
   MAP.layer = L.layerGroup().addTo(MAP.map);
   if (MAP.tgt) { MAP.tgt.remove(); MAP.tgt = null; }
   U.target = null;
-  if (!h || !h.line) { MAP.map.setView([c.lat, c.lon], 16); return; }
-  h.fw.forEach(p => L.polygon(p, { color: '#7bd88f', weight: 1, fillOpacity: .18, interactive: false }).addTo(MAP.layer));
-  h.hz.forEach(z => L.polygon(z.poly, { color: z.k === 'water' ? '#5ab0ff' : '#f1e0a0', weight: 1, fillOpacity: .6, interactive: false }).addTo(MAP.layer));
+  const hasG = !!(h && h.green && h.green.c);
+  if (!h || (!h.line && !hasG)) { MAP.map.setView(curPos() || [c.lat, c.lon], 17); return; }
+  (h.fw || []).forEach(p => L.polygon(p, { color: '#7bd88f', weight: 1, fillOpacity: .18, interactive: false }).addTo(MAP.layer));
+  (h.hz || []).forEach(z => L.polygon(z.poly, { color: z.k === 'water' ? '#5ab0ff' : '#f1e0a0', weight: 1, fillOpacity: .6, interactive: false }).addTo(MAP.layer));
   if (h.green && h.green.poly) L.polygon(h.green.poly, { color: '#c9ffb8', weight: 2, fillOpacity: .35, interactive: false }).addTo(MAP.layer);
-  L.polyline(h.line, { color: '#fff', weight: 2, dashArray: '6 6', opacity: .85, interactive: false }).addTo(MAP.layer);
-  L.circleMarker(h.line[0], { radius: 5, color: '#fff', fillColor: '#04372a', fillOpacity: 1, interactive: false }).addTo(MAP.layer);
-  const gc = h.green ? h.green.c : h.line[h.line.length - 1];
-  L.circleMarker(gc, { radius: 6, color: '#04372a', weight: 2, fillColor: '#e4c85a', fillOpacity: 1, interactive: false }).addTo(MAP.layer);
-  const pts = h.line.concat(h.green && h.green.poly ? h.green.poly : []);
-  MAP.map.fitBounds(L.latLngBounds(pts), { padding: [28, 28], maxZoom: 19 });
+  if (h.line) {
+    L.polyline(h.line, { color: '#fff', weight: 2, dashArray: '6 6', opacity: .85, interactive: false }).addTo(MAP.layer);
+    L.circleMarker(h.line[0], { radius: 5, color: '#fff', fillColor: '#04372a', fillOpacity: 1, interactive: false }).addTo(MAP.layer);
+  }
+  if (hasG) L.circleMarker(h.green.c, { radius: 6, color: '#04372a', weight: 2, fillColor: '#e4c85a', fillOpacity: 1, interactive: false }).addTo(MAP.layer);
+  const pts = (h.line || []).concat(h.green && h.green.poly ? h.green.poly : []);
+  if (!pts.length && hasG) pts.push(h.green.c);
+  if (pts.length === 1) MAP.map.setView(pts[0], 18);
+  else MAP.map.fitBounds(L.latLngBounds(pts), { padding: [28, 28], maxZoom: 19 });
 }
 function updateMe() {
   if (!MAP.map) return;
@@ -117,7 +121,16 @@ function updateMe() {
     else { MAP.acc.setLatLng(p); MAP.acc.setRadius(GPS.acc); }
   }
 }
+function setPoint(kind, ll) {
+  const c = curCourse(), h = c.holes[U.hole];
+  if (kind === 'green') h.green = { c: ll, poly: null }; else h.teePt = ll;
+  const tee = h.teePt || (h.line && h.line[0]);
+  if (tee && h.green) { h.line = [tee, h.green.c]; h.len = Math.round(hav(tee, h.green.c)); }
+  c.noGeo = c.holes.every(x => !x.green);
+  U.mark = null; saveC(); render();
+}
 function onMapClick(ll) {
+  if (U.mark) { setPoint(U.mark, ll); return; }
   if (!GPS.pos) { U.manual = ll; updateMe(); updateLive(); return; }   // sin GPS: el toque coloca tu posición
   U.target = ll;
   if (MAP.tgt) MAP.tgt.setLatLng(ll);
@@ -204,7 +217,7 @@ function viewHome() {
   if (!p) return `<div class="board"><div class="label">Bienvenido</div><h2 style="margin:6px 0 4px;font-size:28px">Tu club, en el bolsillo</h2>
     <p style="margin:0 0 14px;color:#cfe3da">Crea tu primer jugador con tu hándicap oficial de la RFEG como punto de partida.</p></div>
     <div class="card">${fld('Nombre', 'name', '')}${fld('Hándicap inicial (RFEG)', 'hi', '', 'text', 'inputmode="decimal" placeholder="p. ej. 18,4"')}
-    <p class="note">Consúltalo en <a href="https://www.rfegolf.es" target="_blank" rel="noopener">rfegolf.es</a> (la RFEG no ofrece una consulta que la app pueda leer sola).</p>
+    <p class="note">Cópialo de tu app RFEG o de <a href="https://www.rfegolf.es" target="_blank" rel="noopener">rfegolf.es</a>. La app no puede consultarlo sola: la RFEG no tiene una consulta pública que un navegador pueda leer.</p>
     <button class="btn block" data-a="firstPlayer">Comenzar</button></div>`;
   const s = ser(p.id), st = stats(p.id), delta = r1(s.hi - p.hi);
   const draft = S.rounds.find(r => r.playerId === p.id && !r.done);
@@ -220,7 +233,7 @@ function viewHome() {
 }
 function roundRow({ r, k, c }) {
   const t = teeInfo(r.tee);
-  return `<div class="row" data-a="openRound" data-id="${r.id}"><span class="teedot" style="background:${t[2]}"></span><div class="main"><b>${esc(c.name)}</b><span>${fmtDate(r.date)} · ${k.total === 9 ? '9 hoyos · ' : ''}${k.diff != null ? 'Dif. ' + k.diff.toFixed(1) + ' · SF ' + k.sf : k.n + '/' + k.total + ' hoyos'}</span></div>
+  return `<div class="row" data-a="openRound" data-id="${r.id}"><span class="teedot" style="background:${t[2]}"></span><div class="main"><b>${esc(c.name)}</b><span>${fmtDate(r.date)} · ${k.total === 9 ? '9 hoyos · ' : ''}${k.diff != null ? 'Dif. ' + k.diff.toFixed(1) + (k.est ? ' (estim.)' : '') + ' · SF ' + k.sf : k.n + '/' + k.total + ' hoyos'}</span></div>
    <div class="num">${k.n ? k.gross : '–'}</div><div class="num sm ${parCls(k.vs)}">${k.n ? fmtPar(k.vs) : ''}</div></div>`;
 }
 
@@ -261,7 +274,7 @@ function setupRating(su, c) {
 }
 function phText(su, c) {
   const range = setupRange(su, c), rs = setupRating(su, c), n = range[1] - range[0];
-  if (!rs.cr || !rs.slope) return 'Introduce CR y slope para calcular tu hándicap de juego.';
+  if (!rs.cr || !rs.slope) return `Sin CR/slope: hándicap de juego = tu índice, ${Math.round(n === 18 ? hiAt(su.pid, su.date) : hiAt(su.pid, su.date) / 2)} golpes (estimado), repartidos por el HCP de cada hoyo.`;
   const par = c.holes.slice(range[0], range[1]).reduce((s, h) => s + h.par, 0), hi = hiAt(su.pid, su.date);
   return `Hándicap de juego: ${courseHcp(hi, { cr: +rs.cr, slope: +rs.slope }, par, n)}  ·  índice ${hi.toFixed(1)} · par ${par}`;
 }
@@ -269,7 +282,7 @@ function setupView() {
   const su = U.su, c = C[su.cid]; if (!c) { U.su = null; return pickerView(); }
   const rs = setupRating(su, c);
   const warns = [];
-  if (c.noGeo) warns.push('OpenStreetMap no tiene los hoyos de este campo: no habrá mapa ni distancias, pero sí tarjeta y estadísticas.');
+  if (c.noGeo) warns.push('OpenStreetMap no tiene dibujados los hoyos de este campo. Verás igualmente el mapa de satélite y el GPS; solo tendrás que marcar el green de cada hoyo una vez (queda guardado).');
   if (c.siMissing) warns.push('Faltan los índices de dificultad (HCP) de los hoyos: ponlos desde «Editar hoyos» (están en la tarjeta del campo).');
   if (c.parMissing && !c.noGeo) warns.push('Algunos pares no estaban en el mapa y se han puesto a 4: revísalos en «Editar hoyos».');
   return `<div class="card"><div class="label">${su.mode === 'past' ? 'Tarjeta pasada' : 'Nueva ronda'}</div><h3 style="margin-bottom:4px">${esc(c.name)}</h3>
@@ -283,7 +296,7 @@ function setupView() {
     <div class="tees">${D.tees.map(([k, l, col]) => `<button class="tee ${su.tee === k ? 'on' : ''}" data-a="setTee" data-id="${k}"><i style="background:${col}"></i>${l}</button>`).join('')}</div>
     <div class="grid2" style="margin-top:12px"><label class="f"><span>Course Rating (CR)</span><input inputmode="decimal" data-f="rate" data-k="cr" value="${rs.cr != null ? String(rs.cr).replace('.', ',') : ''}" placeholder="71,5"></label>
     <label class="f"><span>Slope</span><input inputmode="numeric" data-f="rate" data-k="slope" value="${rs.slope != null ? rs.slope : ''}" placeholder="130"></label></div>
-    <p class="note">CR y slope de estas barras${c.nHoles === 18 && su.range !== 'all' ? ' para esos 9 hoyos' : ''}: están en la tarjeta del campo o en rfegolf.es. Se guardan para la próxima vez.</p>
+    <p class="note">CR y slope (opcionales) de estas barras${c.nHoles === 18 && su.range !== 'all' ? ' para esos 9 hoyos' : ''}: están en la tarjeta del campo. Se guardan para la próxima vez. Si los dejas vacíos, se usa tu índice como hándicap de juego y la tarjeta cuenta como <b>estimada</b>; al poner el slope más tarde, todo se recalcula solo.</p>
     <div class="board slim" id="phl">${esc(phText(su, c))}</div>
     <div class="btns"><button class="btn ghost" data-a="cancelSetup">Cambiar de campo</button><button class="btn gold" data-a="startRound">${su.mode === 'past' ? 'Rellenar tarjeta' : 'Empezar ronda'}</button></div></div>`;
 }
@@ -316,9 +329,13 @@ function holeView(r, c, k, a, b) {
   const len = hc.line ? hc.len : '';
   return `${summaryHtml(k)}
   <div class="chips">${Array.from({ length: b - a }, (_, j) => a + j).map(j => `<button class="${j === i ? 'cur' : (r.holes[j].s != null ? 'done' : '')}" data-a="gh" data-id="${j}">${j + 1}</button>`).join('')}</div>
-  ${c.noGeo || !hc.line ? '' : `<div class="distboard"><div><b id="d-f">–</b><span>Frente</span></div><div class="c"><b id="d-c">–</b><span>Centro</span></div><div><b id="d-b">–</b><span>Fondo</span></div></div>
+  ${`<div class="distboard"><div><b id="d-f">–</b><span>Frente</span></div><div class="c"><b id="d-c">–</b><span>Centro</span></div><div><b id="d-b">–</b><span>Fondo</span></div></div>
    <div id="mapslot" class="mapslot"></div><div class="maptools"><span id="gpsinfo" class="muted"></span><button class="btn ghost sm" data-a="toggleBase">Mapa/Satélite</button></div>
-   <div id="sugg"></div><div id="hzl" class="hzl"></div><div id="tgt" class="note" style="margin:4px 0 8px"></div>`}
+   <div id="sugg"></div>
+   ${!(hc.green && hc.green.c) ? '<div class="msg">Este hoyo no tiene green en el mapa. Márcalo una vez (queda guardado): toca «Marcar green» y luego el green en el mapa, o ponte en el green y usa «Mi posición = green».</div>' : ''}
+   ${U.mark ? `<div class="msg">Toca en el mapa dónde está ${U.mark === 'green' ? 'el centro del green' : 'la salida'}. <a href="#" data-a="markMode" data-id="">Cancelar</a></div>` : ''}
+   <div class="btns tools"><button class="btn ghost sm" data-a="markMode" data-id="green">Marcar green</button><button class="btn ghost sm" data-a="markMode" data-id="tee">Marcar salida</button><button class="btn ghost sm" data-a="markHere" data-id="green">Mi posición = green</button></div>
+   <div id="hzl" class="hzl"></div><div id="tgt" class="note" style="margin:4px 0 8px"></div>`}
   <div class="card"><div class="hhead"><div class="hnum">Hoyo ${i + 1}</div><div class="muted">Par ${hc.par} · HCP ${hc.si}${len ? ' · ' + len + ' m' : ''}${rc ? '<br>' + '● '.repeat(rc) + (rc > 1 ? rc + ' golpes' : '1 golpe') + ' recibido' + (rc > 1 ? 's' : '') : ''}</div></div>
    <div class="ctrs">${ctr('Golpes', 's', h.s)}${ctr('Putts', 'p', h.p)}</div>
    <div class="center serif ${h.s != null && h.s < hc.par ? 'under' : ''}" style="height:22px">${h.s != null ? scoreName(h.s, hc.par) : ''}</div>
@@ -344,7 +361,7 @@ function cardView(r, c, k, a, b) {
   return `<div id="sum">${summaryHtml(k)}</div><div class="card" style="padding:6px"><table class="sc"><tr><th>H</th><th>Par</th><th>HCP</th><th>Golpes</th><th>Putts</th><th>Calle</th><th>GIR</th></tr>${rows.join('')}</table></div>
    <div class="card"><div class="btns" style="margin-top:0"><button class="btn gold" data-a="saveRound">Guardar tarjeta</button></div>
    <div class="btns">${delBtn('delRound', r.id, 'Eliminar tarjeta')}</div>
-   <p class="note" style="margin-bottom:0">${k && k.diff == null ? 'La tarjeta incompleta (o sin CR/slope) no cuenta para el hándicap.' : 'Esta tarjeta cuenta para tu hándicap.'}</p></div>`;
+   <p class="note" style="margin-bottom:0">${k && k.diff == null ? 'La tarjeta incompleta no cuenta para el hándicap.' : (k && k.est ? 'Cuenta para tu hándicap de forma estimada (sin CR/slope: se asume CR = par y slope 113).' : 'Esta tarjeta cuenta para tu hándicap.')}</p></div>`;
 }
 
 /* --- Hándicap --- */
@@ -367,7 +384,7 @@ function viewHcp() {
     <div class="sub">Inicial ${p.hi.toFixed(1)}${p.hiDate ? ' (' + fmtDate(p.hiDate) + ')' : ''} · ${s.diffs.length} tarjetas válidas${w ? ' · se promedian las ' + w[0] + ' mejores' + (w[1] ? ' con ajuste ' + w[1].toFixed(1) : '') : ''}</div></div>
    <div class="card"><h3>Evolución</h3>${chart}</div>
    <div class="tiles" style="margin-bottom:14px"><div class="tile"><b>${st.avg == null ? '–' : st.avg}</b><span>Media golpes</span></div><div class="tile"><b>${st.fw != null ? st.fw + '%' : '–'}</b><span>Calles</span></div><div class="tile"><b>${st.gir != null ? st.gir + '%' : '–'}</b><span>GIR</span></div></div>
-   <div class="card"><h3>Tarjetas y diferenciales</h3>${list.length ? list.map(x => `<div class="row" data-a="openRound" data-id="${x.r.id}"><span class="teedot" style="background:${teeInfo(x.r.tee)[2]}"></span><div class="main"><b>${esc(x.c.name)}</b><span>${fmtDate(x.r.date)} · ${x.k.diff != null ? 'AGS ' + x.k.ags : 'no cuenta (incompleta o sin CR/slope)'}</span></div>
+   <div class="card"><h3>Tarjetas y diferenciales</h3>${list.length ? list.map(x => `<div class="row" data-a="openRound" data-id="${x.r.id}"><span class="teedot" style="background:${teeInfo(x.r.tee)[2]}"></span><div class="main"><b>${esc(x.c.name)}</b><span>${fmtDate(x.r.date)} · ${x.k.diff != null ? 'AGS ' + x.k.ags + (x.k.est ? ' · estimado (sin CR/slope)' : '') : 'no cuenta (incompleta)'}</span></div>
      ${x.k.diff != null ? `<div class="num">${x.k.diff.toFixed(1)}</div><div class="dotu">${(() => { const rel = x.dpos - off; return rel >= 0 && used.includes(rel) ? '●' : ''; })()}</div>` : ''}</div>`).join('') : empty('Sin tarjetas todavía.')}
     <p class="note">● = diferencial usado. Diferencial = (113 ÷ slope) × (golpes ajustados − CR); golpes limitados a doble bogey neto. En 9 hoyos se suma el diferencial esperado de los otros 9 (0,52 × índice + 1,2). Estimación orientativa: el hándicap oficial lo emite la RFEG.</p></div>`;
 }
@@ -454,8 +471,11 @@ function setHole(fn) {
 async function loadCourse(item) {
   U.loading = 'Descargando el campo de OpenStreetMap…'; U.msg = ''; render();
   try {
-    const els = await Osm.fetchFeatures(item.bb);
-    const parsed = Osm.parse(els);
+    let parsed = Osm.parse(await Osm.fetchFeatures(item.bb));
+    if (!parsed.groups.length) {   // reintento con un área mayor por si el contorno del campo es pequeño
+      U.loading = 'Ampliando la búsqueda de hoyos…'; render();
+      const w = 0.01; parsed = Osm.parse(await Osm.fetchFeatures([item.lat - w, item.lon - w * 1.3, item.lat + w, item.lon + w * 1.3]));
+    }
     U.loading = null;
     if (parsed.groups.length > 1) { U.groupPick = { item, parsed }; render(); return; }
     finishLoad(item, parsed, parsed.groups[0]);
@@ -532,7 +552,6 @@ const A = {
   startRound() {
     const su = U.su, c = C[su.cid]; if (!c || !su.pid) return;
     const rs = setupRating(su, c);
-    if (!rs.cr || !rs.slope) { U.msg = 'Introduce el CR y el slope de esas barras para poder calcular el hándicap de juego.'; render(); return; }
     const range = setupRange(su, c);
     const hi = hiAt(su.pid, su.date);
     const r = { id: uid(), playerId: su.pid, courseId: c.id, tee: su.tee, date: su.date, range, done: false, hiPlay: hi,
@@ -562,6 +581,8 @@ const A = {
   useClub(id) { setHole(h => { h.clubs.push(id); }); },
   undoClub() { setHole(h => { h.clubs.pop(); }); },
   toggleBase() { toggleBase(); },
+  markMode(id) { U.mark = id || null; render(); },
+  markHere(id) { const p = curPos(); if (!p) { U.msg = 'Aún no tengo tu posición: espera al GPS o toca el mapa para colocarte.'; render(); return; } setPoint(id, p); },
   saveRound() { const r = curRound(); if (!r) return; r.done = true; save(); U.round = null; gpsStop(); U.tab = 'hcp'; render(); window.scrollTo(0, 0); },
   delRound(id) { S.rounds = S.rounds.filter(r => r.id !== id); U.round = null; gpsStop(); save(); render(); },
   /* bolsa */

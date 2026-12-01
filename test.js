@@ -29,4 +29,6 @@ const p=O.parse(els);assert.strictEqual(p.groups.length,1);
 const course2=O.build({id:'way/9',name:'Test',lat:40,lon:-3},p.groups[0],p.feats);
 assert.strictEqual(course2.nHoles,9);assert.strictEqual(course2.holes[0].par,4);assert.strictEqual(course2.holes[0].hz.length,1);assert(course2.holes[0].green.poly,'green');
 assert(course2.siMissing&&course2.parMissing===false||course2.parMissing===false);
+const rEst={range:[0,18],tee:'white',holes:r.holes};const kE=L.calcRound(rEst,course,18.4);
+assert(kE.est&&kE.ch===18&&kE.diff!=null,JSON.stringify([kE.est,kE.ch,kE.diff]));
 console.log('OK todo',course2.holes.map(h=>[h.n,h.par,h.si,h.len]));

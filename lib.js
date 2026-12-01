@@ -115,13 +115,15 @@ function courseHcp(hi, rating, par, n) {
 }
 function calcRound(r, course, hi) {
   if (!course) return null;
-  const rating = ratingFor(course, r);
   const [a, b] = r.range, n = b - a;
   const idxs = []; for (let i = a; i < b; i++) idxs.push(i);
   const par = idxs.reduce((s, i) => s + (course.holes[i] ? course.holes[i].par : 4), 0);
-  const ch = rating ? courseHcp(hi, rating, par, n) : null;
+  // sin CR/slope se estima con CR = par y slope 113: el hándicap de juego es el índice redondeado
+  let rating = ratingFor(course, r), est = false;
+  if (!rating) { rating = { cr: par, slope: 113 }; est = true; }
+  const ch = courseHcp(hi, rating, par, n);
   const sis = idxs.map(i => course.holes[i].si).sort((x, y) => x - y);
-  const k = { rating, ch, par, n: 0, gross: 0, ags: 0, sf: 0, putts: 0, pn: 0, fh: 0, fn: 0, gh: 0, gn: 0, parPlayed: 0, out: 0, inn: 0, total: n };
+  const k = { rating, est, ch, par, n: 0, gross: 0, ags: 0, sf: 0, putts: 0, pn: 0, fh: 0, fn: 0, gh: 0, gn: 0, parPlayed: 0, out: 0, inn: 0, total: n };
   idxs.forEach(i => {
     const hc = course.holes[i], h = r.holes[i] || {};
     const rank = sis.indexOf(hc.si) + 1;
@@ -140,7 +142,7 @@ function calcRound(r, course, hi) {
   k.complete = k.n === n;
   k.vs = k.gross - k.parPlayed;
   k.diff = null;
-  if (k.complete && rating) {
+  if (k.complete) {
     const d = r1(113 / rating.slope * (k.ags - rating.cr));
     // 9 hoyos: se suma el diferencial esperado de los otros 9 (WHS)
     k.diff = n === 18 ? d : r1(d + 0.52 * hi + 1.2);

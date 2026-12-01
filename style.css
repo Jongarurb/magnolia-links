@@ -104,3 +104,4 @@ table.sc td:first-child{font-family:'Playfair Display',serif;font-weight:700}
 .club .info{flex:1;min-width:0}.club .info b{font-family:'Playfair Display',serif;font-size:17px;font-weight:500}
 .empty{text-align:center;padding:24px 10px;color:var(--muted)}
 a{color:var(--green)}
+.btns.tools{margin:0 0 6px}.btns.tools .btn{flex:1 1 auto;padding:7px 6px;font-size:12px}
