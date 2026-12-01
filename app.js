@@ -84,45 +84,113 @@ function ensureMap() {
     MAP.layers[k].on('tileload', () => { MAP.ok = true; MAP.err = 0; setMapStatus(''); });
     MAP.layers[k].on('tileerror', () => {
       MAP.err = (MAP.err || 0) + 1;
-      if (MAP.err === 4 && !MAP.ok) {
-        if (MAP.base === 'sat') { toggleBase(); setMapStatus('Sin imágenes de satélite: cambiado a mapa. Si sigue en blanco, se muestra el esquema del hoyo.'); }
-        else { setMapStatus('No cargan los mapas (sin datos/conexión). Esquema del hoyo:'); showSchem(true); }
+      if (MAP.err === 4 && !MAP.ok && BASE !== 'esq') {
+        if (BASE === 'sat') { setBase('osm'); setMapStatus('Sin imágenes de satélite: cambiado a mapa.'); }
+        else { setBase('esq'); setMapStatus('No cargan los mapas de fondo: se muestra el esquema del campo.'); }
       }
     });
   });
-  MAP.layers.sat.addTo(MAP.map);
   MAP.map.on('click', e => onMapClick([e.latlng.lat, e.latlng.lng]));
   return true;
 }
 function setMapStatus(t) { const e = $('#mapstat'); if (e) { e.textContent = t; e.style.display = t ? 'block' : 'none'; } }
-function showSchem(on) { const e = $('#schem'); if (e) { e.style.display = on ? 'block' : 'none'; if (on) e.innerHTML = schemSvg(); } }
-// esquema del hoyo en SVG propio (no depende de Leaflet ni de teselas)
-function schemSvg() {
-  const c = curCourse(); if (!c) return ''; const h = holeAt(c, U.hole); if (!h) return '';
-  const me = curPos(), pts = [].concat(h.line || [], h.green && h.green.poly ? h.green.poly : [], h.green && h.green.c ? [h.green.c] : [], me ? [me] : []);
-  if (pts.length < 2) return '<div class="empty" style="color:#fff">Hoyo sin geometría. Marca el green para ver el esquema.</div>';
-  const la0 = Math.min(...pts.map(p => p[0])), la1 = Math.max(...pts.map(p => p[0])), lo0 = Math.min(...pts.map(p => p[1])), lo1 = Math.max(...pts.map(p => p[1]));
-  const k = Math.cos((la0 + la1) / 2 * Math.PI / 180), W = 320, H = 260, pad = 24;
-  const sc = Math.min((W - 2 * pad) / Math.max((lo1 - lo0) * k, 1e-9), (H - 2 * pad) / Math.max(la1 - la0, 1e-9));
-  const X = p => (W / 2 + ((p[1] - (lo0 + lo1) / 2) * k) * sc).toFixed(1), Y = p => (H / 2 - (p[0] - (la0 + la1) / 2) * sc).toFixed(1);
-  const poly = (a, st) => `<polygon points="${a.map(p => X(p) + ',' + Y(p)).join(' ')}" ${st}/>`;
-  let o = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="100%" preserveAspectRatio="xMidYMid meet">`;
-  (h.fw || []).forEach(f => o += poly(f, 'fill="#3f8a55" opacity=".6"'));
-  (h.hz || []).forEach(z => o += poly(z.poly, z.k === 'water' ? 'fill="#5ab0ff" opacity=".8"' : 'fill="#f1e0a0" opacity=".85"'));
-  if (h.green && h.green.poly) o += poly(h.green.poly, 'fill="#9be58a" stroke="#fff"');
-  if (h.line) o += `<polyline points="${h.line.map(p => X(p) + ',' + Y(p)).join(' ')}" fill="none" stroke="#fff" stroke-dasharray="5 5" stroke-width="2"/>`;
-  if (h.green && h.green.c) o += `<circle cx="${X(h.green.c)}" cy="${Y(h.green.c)}" r="6" fill="#e4c85a" stroke="#04372a" stroke-width="2"/>`;
-  if (me) o += `<circle cx="${X(me)}" cy="${Y(me)}" r="7" fill="#2f80ed" stroke="#fff" stroke-width="3"/>`;
-  return o + '</svg>';
+
+/* ---------- Esquema propio (SVG con zoom y arrastre; no depende de Leaflet ni de teselas) ---------- */
+let BASE = 'esq';
+try { BASE = localStorage.getItem('ml-base') || 'esq'; } catch (e) {}
+const ESQ = { k: 1, tx: 0, ty: 0, whole: false, ptr: new Map(), moved: false, d0: 0 };
+const esqProj = c => { const kk = Math.cos(c.lat * Math.PI / 180); return { f: p => [(p[1] - c.lon) * kk * 111320, -(p[0] - c.lat) * 111320], i: (x, y) => [c.lat - y / 111320, c.lon + x / (kk * 111320)] }; };
+const esqEl = () => $('#esq');
+function esqPoints(c, whole) {
+  const pts = [], add = h => { if (!h) return; (h.line || []).forEach(p => pts.push(p)); if (h.green) { if (h.green.c) pts.push(h.green.c); (h.green.poly || []).forEach(p => pts.push(p)); } };
+  if (whole) c.holes.forEach(add); else add(holeAt(c, U.hole));
+  return pts;
 }
-function toggleBase() {
-  if (!MAP.map) return;
-  MAP.map.removeLayer(MAP.layers[MAP.base]); MAP.base = MAP.base === 'sat' ? 'osm' : 'sat'; MAP.layers[MAP.base].addTo(MAP.map);
+function esqFit(whole) {
+  const el = esqEl(), c = curCourse(); if (!el || !c) return;
+  const P = esqProj(c), W = el.clientWidth || 320, H = el.clientHeight || 300, me = curPos();
+  let pts = esqPoints(c, whole);
+  if (!whole && me && pts.length) pts = pts.concat([me]);
+  if (!pts.length) { pts = me ? [me] : [[c.lat, c.lon]]; }
+  const w = pts.map(P.f), xs = w.map(q => q[0]), ys = w.map(q => q[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), pad = 28;
+  ESQ.k = Math.min((W - 2 * pad) / Math.max(x1 - x0, 40), (H - 2 * pad) / Math.max(y1 - y0, 40), 6);
+  ESQ.tx = W / 2 - (x0 + x1) / 2 * ESQ.k; ESQ.ty = H / 2 - (y0 + y1) / 2 * ESQ.k;
+  esqDraw();
 }
+function esqDraw() {
+  const el = esqEl(), c = curCourse(); if (!el || !c) return;
+  const P = esqProj(c), k = ESQ.k, S2 = p => { const q = P.f(p); return (q[0] * k + ESQ.tx).toFixed(1) + ',' + (q[1] * k + ESQ.ty).toFixed(1); };
+  const pl = (a, st) => `<polygon points="${a.map(S2).join(' ')}" ${st}/>`;
+  const W = el.clientWidth || 320, H = el.clientHeight || 300;
+  let o = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`;
+  c.holes.forEach((h, j) => {
+    const cur = j === U.hole % c.nHoles, op = cur ? 1 : .55;
+    (h.fw || []).forEach(f => o += pl(f, `fill="#4a9a62" opacity="${op * .8}"`));
+    (h.hz || []).forEach(z => o += pl(z.poly, z.k === 'water' ? `fill="#5ab0ff" opacity="${op}"` : `fill="#f1e0a0" opacity="${op}"`));
+    if (h.green && h.green.poly) o += pl(h.green.poly, `fill="#a8ec96" stroke="#fff" stroke-width="${cur ? 2 : 1}" opacity="${op}"`);
+    if (h.line) o += `<polyline points="${h.line.map(S2).join(' ')}" fill="none" stroke="#fff" stroke-opacity="${cur ? .9 : .4}" stroke-width="${cur ? 2 : 1.2}" ${cur ? 'stroke-dasharray="6 6"' : ''}/>`;
+  });
+  c.holes.forEach((h, j) => {
+    const cur = j === U.hole % c.nHoles, t = h.line ? h.line[0] : (h.green && h.green.c);
+    if (t) { const [x, y] = S2(t).split(','); o += `<circle cx="${x}" cy="${y}" r="${cur ? 11 : 9}" fill="${cur ? '#e4c85a' : '#04372a'}" stroke="#fff" stroke-width="1.5"/><text x="${x}" y="${+y + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="${cur ? '#04372a' : '#fff'}">${j + 1}</text>`; }
+    if (cur && h.green && h.green.c) { const [x, y] = S2(h.green.c).split(','); o += `<circle cx="${x}" cy="${y}" r="6" fill="#e4c85a" stroke="#04372a" stroke-width="2"/>`; }
+  });
+  const me = curPos();
+  if (me) { const [x, y] = S2(me).split(','); if (GPS.pos && GPS.acc) o += `<circle cx="${x}" cy="${y}" r="${Math.max(GPS.acc * k, 3)}" fill="#2f80ed" opacity=".15"/>`; o += `<circle cx="${x}" cy="${y}" r="7" fill="#2f80ed" stroke="#fff" stroke-width="3"/>`; }
+  if (U.target) { const [x, y] = S2(U.target).split(','); o += `<circle cx="${x}" cy="${y}" r="7" fill="#e4c85a" stroke="#fff" stroke-width="2"/>`; }
+  const m = [10, 20, 50, 100, 200, 500, 1000].find(v => v * k >= 60) || 1000;
+  o += `<g transform="translate(12,${H - 14})"><line x1="0" y1="0" x2="${m * k}" y2="0" stroke="#fff" stroke-width="3"/><text x="0" y="-6" fill="#fff" font-size="11">${m} m</text></g>`;
+  if (!esqPoints(c, true).length) o += `<text x="${W / 2}" y="22" text-anchor="middle" fill="#fff" font-size="12">Sin geometría de hoyos en este campo</text>`;
+  el.innerHTML = o + '</svg>'; I18N.apply(el);
+}
+function esqZoom(f, cx, cy) {
+  const k2 = Math.min(Math.max(ESQ.k * f, .15), 30), r = k2 / ESQ.k;
+  ESQ.tx = cx - (cx - ESQ.tx) * r; ESQ.ty = cy - (cy - ESQ.ty) * r; ESQ.k = k2; esqDraw();
+}
+function esqInit() {
+  const el = esqEl(); if (!el) return;
+  const rel = e => { const b = el.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+  el.addEventListener('pointerdown', e => { el.setPointerCapture(e.pointerId); ESQ.ptr.set(e.pointerId, rel(e)); ESQ.moved = false; if (ESQ.ptr.size === 2) { const [a, b] = [...ESQ.ptr.values()]; ESQ.d0 = Math.hypot(a[0] - b[0], a[1] - b[1]); } });
+  el.addEventListener('pointermove', e => {
+    if (!ESQ.ptr.has(e.pointerId)) return;
+    const prev = ESQ.ptr.get(e.pointerId), now = rel(e);
+    if (ESQ.ptr.size === 1) { const dx = now[0] - prev[0], dy = now[1] - prev[1]; if (Math.abs(dx) + Math.abs(dy) > 0) { if (Math.hypot(dx, dy) > 1) ESQ.moved = true; ESQ.tx += dx; ESQ.ty += dy; ESQ.ptr.set(e.pointerId, now); esqDraw(); } }
+    else if (ESQ.ptr.size === 2) {
+      ESQ.ptr.set(e.pointerId, now); const [a, b] = [...ESQ.ptr.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      if (ESQ.d0) { ESQ.moved = true; esqZoom(d / ESQ.d0, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); } ESQ.d0 = d;
+    }
+  });
+  const up = e => {
+    const had = ESQ.ptr.size === 1 && ESQ.ptr.has(e.pointerId), pos = rel(e);
+    ESQ.ptr.delete(e.pointerId);
+    if (had && !ESQ.moved) { const c = curCourse(); if (c) { const q = esqProj(c).i((pos[0] - ESQ.tx) / ESQ.k, (pos[1] - ESQ.ty) / ESQ.k); onMapClick(q); } }
+  };
+  el.addEventListener('pointerup', up); el.addEventListener('pointercancel', e => ESQ.ptr.delete(e.pointerId));
+  el.addEventListener('wheel', e => { e.preventDefault(); const p = rel(e); esqZoom(e.deltaY < 0 ? 1.2 : 1 / 1.2, p[0], p[1]); }, { passive: false });
+}
+function applyBase() {
+  const el = esqEl(); if (el) el.style.display = BASE === 'esq' ? 'block' : 'none';
+  if (BASE !== 'esq' && MAP.map) {
+    Object.keys(MAP.layers).forEach(k => { if (k !== BASE && MAP.map.hasLayer(MAP.layers[k])) MAP.map.removeLayer(MAP.layers[k]); });
+    if (!MAP.map.hasLayer(MAP.layers[BASE])) MAP.layers[BASE].addTo(MAP.map);
+    MAP.map.invalidateSize(); drawHole();
+  } else { BASE = 'esq'; if (el) el.style.display = 'block'; esqFit(ESQ.whole); }
+}
+function setBase(b) { BASE = b; try { localStorage.setItem('ml-base', b); } catch (e) {} applyBase(); updateBaseBtn(); }
+function updateBaseBtn() { const e = $('#basebtn'); if (e) e.textContent = BASE === 'esq' ? 'Vista: Esquema' : BASE === 'sat' ? 'Vista: Satélite' : 'Vista: Mapa'; }
+function toggleWhole() {
+  ESQ.whole = !ESQ.whole;
+  if (BASE === 'esq') esqFit(ESQ.whole);
+  else if (MAP.map) { const c = curCourse(), pts = esqPoints(c, ESQ.whole); if (pts.length > 1) MAP.map.fitBounds(L.latLngBounds(pts), { padding: [28, 28], maxZoom: 19 }); else drawHole(); }
+  const e = $('#wholebtn'); if (e) e.textContent = ESQ.whole ? 'Ver hoyo' : 'Ver campo entero';
+}
+function toggleBase() { const o = ['esq', 'sat', 'osm']; let n = o[(o.indexOf(BASE) + 1) % 3]; if (n !== 'esq' && !MAP.map) n = 'esq'; setBase(n); }
 function curRound() { return S.rounds.find(r => r.id === U.round); }
 function curCourse() { const r = curRound(); return r ? C[r.courseId] : null; }
 function drawHole() {
   if (!MAP.map) return;
+  if (BASE === 'esq') { esqFit(ESQ.whole); return; }
   const c = curCourse(); if (!c) return;
   const h = holeAt(c, U.hole);
   if (MAP.layer) MAP.layer.remove();
@@ -145,7 +213,7 @@ function drawHole() {
   else MAP.map.fitBounds(L.latLngBounds(pts), { padding: [28, 28], maxZoom: 19 });
 }
 function updateMe() {
-  if ($('#schem') && $('#schem').style.display === 'block') showSchem(true);
+  if (BASE === 'esq' && esqEl()) esqDraw();
   if (!MAP.map) return;
   const p = curPos();
   if (!p) { if (MAP.me) { MAP.me.remove(); MAP.me = null; } if (MAP.acc) { MAP.acc.remove(); MAP.acc = null; } return; }
@@ -168,8 +236,11 @@ function onMapClick(ll) {
   if (U.mark) { setPoint(U.mark, ll); return; }
   if (!GPS.pos) { U.manual = ll; updateMe(); updateLive(); return; }   // sin GPS: el toque coloca tu posición
   U.target = ll;
-  if (MAP.tgt) MAP.tgt.setLatLng(ll);
-  else MAP.tgt = L.circleMarker(ll, { radius: 7, color: '#fff', weight: 2, fillColor: '#e4c85a', fillOpacity: 1, interactive: false }).addTo(MAP.map);
+  if (BASE === 'esq') esqDraw();
+  else if (MAP.map) {
+    if (MAP.tgt) MAP.tgt.setLatLng(ll);
+    else MAP.tgt = L.circleMarker(ll, { radius: 7, color: '#fff', weight: 2, fillColor: '#e4c85a', fillOpacity: 1, interactive: false }).addTo(MAP.map);
+  }
   updateLive();
 }
 
@@ -205,6 +276,7 @@ function updateLive() {
       if (best >= 0 && best !== U.hole) sg.innerHTML = `<button class="btn gold sm" data-a="gh" data-id="${best}">¿Estás en el hoyo ${best + 1}? Cambiar</button>`;
     }
   }
+  I18N.apply($('#app'));
 }
 function onGps() {
   if (U.round && U.tab === 'play') updateLive();
@@ -231,19 +303,22 @@ function render() {
   if (!mapNeeded && MAP.el && MAP.el.parentNode) MAP.el.parentNode.removeChild(MAP.el);
   $('#app').innerHTML =
     `<header class="top"><div class="brand">${logo}<div><div class="t">Magnolia Links</div><div class="s">Club de golf privado</div></div></div>
+    <div class="langchip"><select data-f="lang" aria-label="Idioma">${I18N.LANGS.map(([k, l]) => `<option value="${k}" ${I18N.lang === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
     ${S.players.length ? `<div class="pchip"><select data-f="active">${S.players.map(x => `<option value="${x.id}" ${p && x.id === p.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>` : ''}</header>
     <main>${U.msg ? `<div class="msg">${esc(U.msg)}</div>` : ''}${VIEWS[U.tab]()}</main>
     <nav class="tabs"><div class="in">${TABS.map(([k, l]) => `<button class="${U.tab === k ? 'on' : ''}" data-a="tab" data-id="${k}"><svg viewBox="0 0 24 24">${IC[k]}</svg>${l}</button>`).join('')}</div></nav>
     ${U.modal ? modalHtml() : ''}`;
+  I18N.apply($('#app'));
   if (mapNeeded) {
     const slot = $('#mapslot');
     if (slot) {
+      ESQ.whole = false; esqInit();
       if (ensureMap()) {
-        slot.appendChild(MAP.el); MAP.map.invalidateSize(); drawHole(); updateLive();
+        slot.appendChild(MAP.el);
         setTimeout(() => { if (MAP.map) MAP.map.invalidateSize(); }, 300);
-        setTimeout(() => { if (!MAP.ok) { setMapStatus('Cargando el mapa…'); } }, 1500);
-        setTimeout(() => { if (!MAP.ok && $('#schem')) { setMapStatus('El mapa no ha cargado (¿cobertura?). Esquema del hoyo:'); showSchem(true); } }, 6000);
-      } else { setMapStatus('La librería de mapas no cargó. Esquema del hoyo:'); showSchem(true); }
+        setTimeout(() => { if (BASE !== 'esq' && !MAP.ok) { setBase('esq'); setMapStatus('El mapa de fondo no ha cargado: se muestra el esquema del campo.'); } }, 6000);
+      } else if (BASE !== 'esq') BASE = 'esq';
+      applyBase(); updateBaseBtn();
     }
     updateLive();
   }
@@ -284,7 +359,10 @@ function viewPlay() {
   return pickerView();
 }
 function pickerView() {
-  const mine = Object.values(C).sort((a, b) => (b.lastPlayed || '').localeCompare(a.lastPlayed || '') || a.name.localeCompare(b.name));
+  const dbIds = new Set(COURSE_DB.map(d => d.id));
+  const allCourses = COURSE_DB.map(d => { const c = C[d.id]; return { id: d.id, name: d.name, nHoles: c ? c.nHoles : d.nHoles, db: true, saved: !!c, noGeo: c && c.noGeo, lastPlayed: c && c.lastPlayed }; })
+    .concat(Object.values(C).filter(c => !dbIds.has(c.id)).map(c => ({ id: c.id, name: c.name, nHoles: c.nHoles, db: false, saved: true, noGeo: c.noGeo, lastPlayed: c.lastPlayed })))
+    .sort((a, b) => (b.lastPlayed || '').localeCompare(a.lastPlayed || '') || (b.db - a.db) || a.name.localeCompare(b.name));
   return `
    ${S.rounds.some(r => !r.done) ? `<div class="card"><h3>Rondas sin terminar</h3>${S.rounds.filter(r => !r.done).map(r => `<div class="row"><div class="main" data-a="openRound" data-id="${r.id}"><b>${esc((C[r.courseId] || {}).name || 'Campo')}</b><span>${fmtDate(r.date)} · ${esc((playerOf(r.playerId) || {}).name || '')}</span></div>${delBtn('delRound', r.id, '🗑')}</div>`).join('')}</div>` : ''}
    <div class="seg" style="margin-bottom:12px"><button class="${U.mode === 'live' ? 'on' : ''}" data-a="setPlayMode" data-id="live">Jugar ahora</button><button class="${U.mode === 'past' ? 'on' : ''}" data-a="setPlayMode" data-id="past">Tarjeta pasada</button></div>
@@ -294,8 +372,7 @@ function pickerView() {
     ${U.loading ? `<div class="loading">${esc(U.loading)}</div>` : ''}
     ${U.results ? `<div class="label" style="margin-top:12px">${esc(U.resultsTitle)}</div>${U.results.length ? U.results.map(x => `<div class="row" data-a="pickCourse" data-id="${esc(x.id)}"><div class="main"><b>${esc(x.name)}</b><span>${x.dist != null ? (x.dist / 1000).toFixed(1) + ' km' : esc(x.sub || '')}${C[x.id] ? ' · ✓ guardado' : ''}</span></div><span class="chev">›</span></div>`).join('') : empty('Sin resultados. Prueba con otro nombre o amplía la búsqueda.')}` : ''}
    </div>
-   ${COURSE_DB.filter(d => !C[d.id]).length ? `<div class="card"><h3>Campos precargados</h3>${COURSE_DB.filter(d => !C[d.id]).map(d => `<div class="row" data-a="pickDb" data-id="${d.id}"><div class="main"><b>${esc(d.name)}</b><span>${d.nHoles} hoyos · con CR/slope</span></div><span class="chev">›</span></div>`).join('')}</div>` : ''}
-   <div class="card"><h3>Mis campos</h3>${mine.length ? mine.map(c => `<div class="row" data-a="pickCourse" data-id="${esc(c.id)}"><div class="main"><b>${esc(c.name)}</b><span>${c.nHoles} hoyos${c.noGeo ? ' · sin mapa' : ''}${c.lastPlayed ? ' · último ' + fmtDate(c.lastPlayed) : ''}</span></div><span class="chev">›</span></div>`).join('') : empty('Aún no has guardado ningún campo. Tras elegir uno queda guardado, también para jugar sin cobertura.')}</div>
+   <div class="card"><h3>Campos</h3>${allCourses.length ? allCourses.map(x => `<div class="row" data-a="${x.db ? 'pickDb' : 'pickCourse'}" data-id="${esc(x.id)}"><div class="main"><b>${esc(x.name)}</b><span>${x.nHoles} hoyos${x.db ? ' · con CR/slope' : ''}${x.saved ? (x.noGeo ? ' · sin mapa' : ' · ✓ guardado') : ''}${x.lastPlayed ? ' · último ' + fmtDate(x.lastPlayed) : ''}</span></div><span class="chev">›</span></div>`).join('') : empty('Aún no hay campos.')}</div>
    <p class="note">Datos de campos de OpenStreetMap. La RFEG no publica CR/slope en un formato que la app pueda leer, así que se introducen una vez por campo y tee y quedan guardados.</p>`;
 }
 function groupView() {
@@ -371,7 +448,7 @@ function holeView(r, c, k, a, b) {
   return `${summaryHtml(k)}
   <div class="chips">${Array.from({ length: b - a }, (_, j) => a + j).map(j => `<button class="${j === i ? 'cur' : (r.holes[j].s != null ? 'done' : '')}" data-a="gh" data-id="${j}">${j + 1}</button>`).join('')}</div>
   ${`<div class="distboard"><div><b id="d-f">–</b><span>Frente</span></div><div class="c"><b id="d-c">–</b><span>Centro</span></div><div><b id="d-b">–</b><span>Fondo</span></div></div>
-   <div id="mapslot" class="mapslot"></div><div id="schem" class="schem" style="display:none"></div><div id="mapstat" class="msg" style="display:none"></div><div class="maptools"><span id="gpsinfo" class="muted"></span><button class="btn ghost sm" data-a="toggleBase">Mapa/Satélite</button></div>
+   <div id="mapslot" class="mapslot"><div id="esq" class="esq"></div></div><div id="mapstat" class="msg" style="display:none"></div><div class="maptools"><span id="gpsinfo" class="muted"></span><button class="btn ghost sm" id="wholebtn" data-a="toggleWhole">Ver campo entero</button><button class="btn ghost sm" id="basebtn" data-a="toggleBase">Vista: Esquema</button></div>
    <div id="sugg"></div>
    ${!(hc.green && hc.green.c) ? '<div class="msg">Este hoyo no tiene green en el mapa. Márcalo una vez (queda guardado): toca «Marcar green» y luego el green en el mapa, o ponte en el green y usa «Mi posición = green».</div>' : ''}
    ${U.mark ? `<div class="msg">Toca en el mapa dónde está ${U.mark === 'green' ? 'el centro del green' : 'la salida'}. <a href="#" data-a="markMode" data-id="">Cancelar</a></div>` : ''}
@@ -622,7 +699,7 @@ const A = {
     const item = (U.results || []).find(x => x.id === id); if (item) loadCourse(item);
   },
   chooseGroup(i) { const g = U.groupPick; finishLoad(g.item, g.parsed, g.parsed.groups[+i], g.db); },
-  pickDb(id) { if (C[id]) { openSetup(id); return; } const d = COURSE_DB.find(x => x.id === id); if (d) loadCourse({ id: d.id, name: d.name, lat: d.lat, lon: d.lon, bb: null }); },
+  pickDb(id) { const d = COURSE_DB.find(x => x.id === id); if (d) loadCourse({ id: d.id, name: d.name, lat: d.lat, lon: d.lon, bb: null }); },
   cancelSetup() { U.su = null; U.groupPick = null; render(); },
   setTee(id) { U.su.tee = id; render(); },
   setRange(id) { U.su.range = id; render(); },
@@ -670,6 +747,7 @@ const A = {
   useClub(id) { setHole(h => { h.clubs.push(id); }); },
   undoClub() { setHole(h => { h.clubs.pop(); }); },
   toggleBase() { toggleBase(); },
+  toggleWhole() { toggleWhole(); },
   markMode(id) { U.mark = id || null; render(); },
   markHere(id) { const p = curPos(); if (!p) { U.msg = 'Aún no tengo tu posición: espera al GPS o toca el mapa para colocarte.'; render(); return; } setPoint(id, p); },
   saveRound() { const r = curRound(); if (!r) return; r.done = true; save(); U.round = null; gpsStop(); U.tab = 'hcp'; render(); window.scrollTo(0, 0); },
@@ -715,7 +793,8 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('change', e => {
   const t = e.target, f = t.dataset && t.dataset.f; if (!f) return;
-  if (f === 'active') { S.active = t.value; U.round = null; save(); render(); }
+  if (f === 'lang') { I18N.set(t.value); render(); }
+  else if (f === 'active') { S.active = t.value; U.round = null; save(); render(); }
   else if (f === 'q') U.q = t.value;
   else if (f === 'su') { U.su[t.dataset.k] = t.value; render(); }
   else if (f === 'rate') {
