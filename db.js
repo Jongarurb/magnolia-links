@@ -33,10 +33,10 @@ window.CourseDB = {
   norm: s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim(),
   // campo de la base que corresponde a un resultado (por id, nombre o cercanía)
   match(item) {
-    const n = this.norm(item.name);
+    const z = x => this.norm(x).replace(/tz/g, 'z'), n = z(item.name);
     return window.COURSE_DB.find(d => d.id === item.id) ||
-      window.COURSE_DB.find(d => d.alias.some(a => n.includes(this.norm(a)))) ||
-      window.COURSE_DB.find(d => item.lat != null && Lib.hav([d.lat, d.lon], [item.lat, item.lon]) < 1200) || null;
+      window.COURSE_DB.find(d => d.alias.some(a => n.includes(z(a)))) ||
+      window.COURSE_DB.find(d => item.lat != null && Lib.hav([d.lat, d.lon], [item.lat, item.lon]) < 2500) || null;
   },
   search(q) { const n = this.norm(q); return n ? window.COURSE_DB.filter(d => this.norm(d.name).includes(n) || d.alias.some(a => this.norm(a).includes(n) || n.includes(this.norm(a)))) : []; },
   // aplica los datos a un campo cargado; lo que el usuario ya haya escrito no se pisa

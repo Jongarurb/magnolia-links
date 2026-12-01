@@ -1,4 +1,4 @@
-const V='ml-v6',SHELL=['./','index.html','style.css','lib.js','osm.js','data.js','db.js','app.js','i18n.js','lang.js','manifest.webmanifest','icon.svg','icon-192.png',
+const V='ml-v7',SHELL=['./','index.html','style.css','lib.js','osm.js','data.js','db.js','app.js','i18n.js','lang.js','manifest.webmanifest','icon.svg','icon-192.png',
  'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js','https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(V).then(c=>Promise.all(SHELL.map(u=>c.add(u).catch(()=>{})))).then(()=>self.skipWaiting()))});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==V).map(x=>caches.delete(x)))).then(()=>self.clients.claim()))});
@@ -7,5 +7,5 @@ self.addEventListener('fetch',e=>{
   if(e.request.method!=='GET')return;
   if(/overpass|nominatim/.test(u.host))return;                          // datos en vivo: sin caché
   if(/arcgisonline|tile\.openstreetmap|fonts\.g/.test(u.host))return;   // mapas: siempre directos de la red
-  e.respondWith(fetch(e.request).then(r=>{const cp=r.clone();caches.open(V).then(c=>c.put(e.request,cp));return r}).catch(()=>caches.match(e.request)));  // red primero, caché sin conexión
+  e.respondWith(fetch(e.request,{cache:'reload'}).then(r=>{const cp=r.clone();caches.open(V).then(c=>c.put(e.request,cp));return r}).catch(()=>caches.match(e.request)));  // red primero, caché sin conexión
 });

@@ -25,7 +25,7 @@ function saveC() { try { localStorage.setItem(KC, JSON.stringify(C)); } catch (e
 (function dedupe() {
   let ch = false;
   Object.keys(C).forEach(id => {
-    const c = C[id]; if (!c || /^db:/.test(id)) return;
+    const c = C[id]; if (!c || COURSE_DB.some(x => x.id === id)) return;
     const d = CourseDB.match({ id, name: c.name, lat: c.lat, lon: c.lon }); if (!d || d.id === id) return;
     const used = S.rounds.some(r => r.courseId === id);
     if (C[d.id] && used) { S.rounds.forEach(r => { if (r.courseId === id) r.courseId = d.id; }); }
