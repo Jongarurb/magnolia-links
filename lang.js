@@ -202,6 +202,11 @@ window.I18N_EXACT = [
 ['Sin resultados. Prueba con otro nombre o amplía la búsqueda.','No results. Try another name or widen the search.','Emaitzarik ez. Saiatu beste izen batekin edo zabaldu bilaketa.','Keine Ergebnisse. Versuche einen anderen Namen oder erweitere die Suche.'],
 ['Hándicap de juego:','Playing handicap:','Jolas-hándicapa:','Spielvorgabe:'],
 ['📋 Datos precargados de webs de terceros (no oficiales): contrástalos con tu tarjeta.','📋 Pre-loaded data from third-party websites (unofficial): check it against your scorecard.','📋 Hirugarrenen webguneetatik aurrez kargatutako datuak (ez-ofizialak): alderatu zure txartelarekin.','📋 Vorgeladene Daten von Drittseiten (inoffiziell): bitte mit deiner Scorekarte abgleichen.'],
+['🖼 Ver imagen del hoyo','🖼 View hole image','🖼 Ikusi zuloaren irudia','🖼 Lochbild ansehen'],
+['Cambiar imagen','Change image','Aldatu irudia','Bild ändern'],['Quitar imagen','Remove image','Kendu irudia','Bild entfernen'],
+['🖼 Añadir imagen del hoyo','🖼 Add hole image','🖼 Gehitu zuloaren irudia','🖼 Lochbild hinzufügen'],
+['p. ej. foto de la tarjeta del campo','e.g. photo of the course scorecard','adib. zelaiaren txartelaren argazkia','z. B. Foto der Scorekarte'],
+['No se pudo guardar la imagen.','Could not save the image.','Ezin izan da irudia gorde.','Bild konnte nicht gespeichert werden.'],
 ];
 window.I18N_PHRASE = [
 ['Hándicap de juego','Playing handicap','Jolas-hándicapa','Spielvorgabe'],

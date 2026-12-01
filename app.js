@@ -84,36 +84,20 @@ function getPos() {
   });
 }
 
-/* ---------- Mapa (Leaflet) ---------- */
-const MAP = { map: null, el: null, layer: null, me: null, acc: null, tgt: null, base: 'sat', layers: {} };
-function ensureMap() {
-  if (!window.L) return false;
-  if (MAP.map) return true;
-  MAP.el = document.createElement('div'); MAP.el.id = 'map';
-  MAP.map = L.map(MAP.el, { zoomControl: false, attributionControl: true, maxZoom: 20 });
-  MAP.layers.sat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, maxNativeZoom: 18, attribution: 'Esri, Maxar, Earthstar Geographics' });
-  MAP.layers.osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' });
-  Object.keys(MAP.layers).forEach(k => {
-    MAP.layers[k].on('tileload', () => { MAP.ok = true; MAP.err = 0; setMapStatus(''); });
-    MAP.layers[k].on('tileerror', () => {
-      MAP.err = (MAP.err || 0) + 1;
-      if (MAP.err === 4 && !MAP.ok && BASE !== 'esq') {
-        if (BASE === 'sat') { setBase('osm'); setMapStatus('Sin imágenes de satélite: cambiado a mapa.'); }
-        else { setBase('esq'); setMapStatus('No cargan los mapas de fondo: se muestra el esquema del campo.'); }
-      }
-    });
-  });
-  MAP.map.on('click', e => onMapClick([e.latlng.lat, e.latlng.lng]));
-  return true;
-}
-function setMapStatus(t) { const e = $('#mapstat'); if (e) { e.textContent = t; e.style.display = t ? 'block' : 'none'; } }
-
-/* ---------- Esquema propio (SVG con zoom y arrastre; no depende de Leaflet ni de teselas) ---------- */
-let BASE = 'esq';
-try { BASE = localStorage.getItem('ml-base') || 'esq'; } catch (e) {}
-const ESQ = { k: 1, tx: 0, ty: 0, whole: false, ptr: new Map(), moved: false, d0: 0 };
+/* ---------- Mapa propio: teselas (satélite / mapa) + hoyos en SVG, sin librerías ---------- */
+function curRound() { return S.rounds.find(r => r.id === U.round); }
+function curCourse() { const r = curRound(); return r ? C[r.courseId] : null; }
+let BASE = 'sat';
+try { BASE = localStorage.getItem('ml-base2') || 'sat'; } catch (e) {}
+const ESQ = { k: 1, tx: 0, ty: 0, whole: false, ptr: new Map(), moved: false, d0: 0, tiles: new Map(), ok: 0, err: 0 };
+const NS = 'http://www.w3.org/2000/svg';
+const TILES = {
+  sat: { url: (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`, max: 18, attr: 'Esri, Maxar, Earthstar Geographics' },
+  osm: { url: (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`, max: 19, attr: '© OpenStreetMap' }
+};
 const esqProj = c => { const kk = Math.cos(c.lat * Math.PI / 180); return { f: p => [(p[1] - c.lon) * kk * 111320, -(p[0] - c.lat) * 111320], i: (x, y) => [c.lat - y / 111320, c.lon + x / (kk * 111320)] }; };
 const esqEl = () => $('#esq');
+function setMapStatus(t) { const e = $('#mapstat'); if (e) { e.textContent = t; e.style.display = t ? 'block' : 'none'; } }
 function esqPoints(c, whole) {
   const pts = [], add = h => { if (!h) return; (h.line || []).forEach(p => pts.push(p)); if (h.green) { if (h.green.c) pts.push(h.green.c); (h.green.poly || []).forEach(p => pts.push(p)); } };
   if (whole) c.holes.forEach(add); else add(holeAt(c, U.hole));
@@ -123,26 +107,66 @@ function esqFit(whole) {
   const el = esqEl(), c = curCourse(); if (!el || !c) return;
   const P = esqProj(c), W = el.clientWidth || 320, H = el.clientHeight || 300, me = curPos();
   let pts = esqPoints(c, whole);
-  if (!whole && me && pts.length) pts = pts.concat([me]);
-  if (!pts.length) { pts = me ? [me] : [[c.lat, c.lon]]; }
+  if (!pts.length) { ESQ.k = .7; const m = me && hav(me, [c.lat, c.lon]) < 1200 ? me : [c.lat, c.lon]; const q = P.f(m); ESQ.tx = W / 2 - q[0] * ESQ.k; ESQ.ty = H / 2 - q[1] * ESQ.k; esqDraw(); return; }
+  if (!whole && me && hav(me, pts[0]) < 1500) pts = pts.concat([me]);   // tu posición solo cuenta si estás en el hoyo
   const w = pts.map(P.f), xs = w.map(q => q[0]), ys = w.map(q => q[1]);
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), pad = 28;
   ESQ.k = Math.min((W - 2 * pad) / Math.max(x1 - x0, 40), (H - 2 * pad) / Math.max(y1 - y0, 40), 6);
   ESQ.tx = W / 2 - (x0 + x1) / 2 * ESQ.k; ESQ.ty = H / 2 - (y0 + y1) / 2 * ESQ.k;
   esqDraw();
 }
+const lon2x = (lon, z) => (lon + 180) / 360 * Math.pow(2, z);
+const lat2y = (lat, z) => (1 - Math.log(Math.tan(lat * Math.PI / 180) + 1 / Math.cos(lat * Math.PI / 180)) / Math.PI) / 2 * Math.pow(2, z);
+const x2lon = (x, z) => x / Math.pow(2, z) * 360 - 180;
+const y2lat = (y, z) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / Math.pow(2, z)))) * 180 / Math.PI;
+function drawTiles(el, c, P, W, H) {
+  const svg = el.querySelector('#esqt'); if (!svg) return;
+  const T = TILES[BASE]; if (!T) { svg.innerHTML = ''; ESQ.tiles.clear(); return; }
+  svg.setAttribute('width', W); svg.setAttribute('height', H);
+  const tl = P.i(-ESQ.tx / ESQ.k, -ESQ.ty / ESQ.k), br = P.i((W - ESQ.tx) / ESQ.k, (H - ESQ.ty) / ESQ.k);
+  let z = Math.round(Math.log2(156543.03 * Math.cos(c.lat * Math.PI / 180) * ESQ.k)); z = Math.max(2, Math.min(T.max, z));
+  let x0, x1, y0, y1;
+  for (;;) {
+    x0 = Math.floor(lon2x(tl[1], z)); x1 = Math.floor(lon2x(br[1], z)); y0 = Math.floor(lat2y(tl[0], z)); y1 = Math.floor(lat2y(br[0], z));
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) <= 42 || z <= 2) break; z--;
+  }
+  const need = new Set();
+  for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+    const n = 1 << z, xx = ((x % n) + n) % n; if (y < 0 || y >= n) continue;
+    const key = BASE + '/' + z + '/' + xx + '/' + y + '/' + x; need.add(key);
+    const a = P.f([y2lat(y, z), x2lon(x, z)]), b = P.f([y2lat(y + 1, z), x2lon(x + 1, z)]);
+    const px = a[0] * ESQ.k + ESQ.tx, py = a[1] * ESQ.k + ESQ.ty, pw = (b[0] - a[0]) * ESQ.k, ph = (b[1] - a[1]) * ESQ.k;
+    let im = ESQ.tiles.get(key);
+    if (!im) {
+      im = document.createElementNS(NS, 'image'); im.setAttribute('preserveAspectRatio', 'none');
+      im.addEventListener('load', () => { ESQ.ok++; if (ESQ.ok === 1) setMapStatus(''); });
+      im.addEventListener('error', () => { ESQ.err++; tileFail(); });
+      im.setAttribute('href', T.url(z, xx, y)); svg.appendChild(im); ESQ.tiles.set(key, im);
+    }
+    im.setAttribute('x', px.toFixed(1)); im.setAttribute('y', py.toFixed(1)); im.setAttribute('width', (pw + .6).toFixed(1)); im.setAttribute('height', (ph + .6).toFixed(1));
+  }
+  ESQ.tiles.forEach((im, key) => { if (!need.has(key)) { im.remove(); ESQ.tiles.delete(key); } });
+}
+function tileFail() {
+  if (ESQ.ok > 0 || ESQ.err < 6 || BASE === 'esq') return;
+  ESQ.err = 0;
+  if (BASE === 'sat') { setBase('osm'); setMapStatus('Sin imágenes de satélite: cambiado a mapa.'); }
+  else { setBase('esq'); setMapStatus('No cargan los mapas de fondo: se muestra el esquema del campo.'); }
+}
 function esqDraw() {
   const el = esqEl(), c = curCourse(); if (!el || !c) return;
+  const v = el.querySelector('#esqv'); if (!v) return;
   const P = esqProj(c), k = ESQ.k, S2 = p => { const q = P.f(p); return (q[0] * k + ESQ.tx).toFixed(1) + ',' + (q[1] * k + ESQ.ty).toFixed(1); };
+  const W = el.clientWidth || 320, H = el.clientHeight || 300, T = BASE !== 'esq';
+  drawTiles(el, c, P, W, H);
   const pl = (a, st) => `<polygon points="${a.map(S2).join(' ')}" ${st}/>`;
-  const W = el.clientWidth || 320, H = el.clientHeight || 300;
-  let o = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`;
+  let o = '';
   c.holes.forEach((h, j) => {
-    const cur = j === U.hole % c.nHoles, op = cur ? 1 : .55;
-    (h.fw || []).forEach(f => o += pl(f, `fill="#4a9a62" opacity="${op * .8}"`));
-    (h.hz || []).forEach(z => o += pl(z.poly, z.k === 'water' ? `fill="#5ab0ff" opacity="${op}"` : `fill="#f1e0a0" opacity="${op}"`));
-    if (h.green && h.green.poly) o += pl(h.green.poly, `fill="#a8ec96" stroke="#fff" stroke-width="${cur ? 2 : 1}" opacity="${op}"`);
-    if (h.line) o += `<polyline points="${h.line.map(S2).join(' ')}" fill="none" stroke="#fff" stroke-opacity="${cur ? .9 : .4}" stroke-width="${cur ? 2 : 1.2}" ${cur ? 'stroke-dasharray="6 6"' : ''}/>`;
+    const cur = j === U.hole % c.nHoles, op = cur ? 1 : .6;
+    (h.fw || []).forEach(f => o += pl(f, `fill="#4a9a62" opacity="${op * (T ? .3 : .8)}"`));
+    (h.hz || []).forEach(z => o += pl(z.poly, z.k === 'water' ? `fill="#5ab0ff" opacity="${op * (T ? .45 : 1)}"` : `fill="#f1e0a0" opacity="${op * (T ? .45 : 1)}"`));
+    if (h.green && h.green.poly) o += pl(h.green.poly, `fill="#a8ec96" fill-opacity="${T ? .3 : 1}" stroke="#fff" stroke-width="${cur ? 2 : 1}" opacity="${op}"`);
+    if (h.line) o += `<polyline points="${h.line.map(S2).join(' ')}" fill="none" stroke="#fff" stroke-opacity="${cur ? .95 : .45}" stroke-width="${cur ? 2 : 1.2}" ${cur ? 'stroke-dasharray="6 6"' : ''}/>`;
   });
   c.holes.forEach((h, j) => {
     const cur = j === U.hole % c.nHoles, t = h.line ? h.line[0] : (h.green && h.green.c);
@@ -152,10 +176,11 @@ function esqDraw() {
   const me = curPos();
   if (me) { const [x, y] = S2(me).split(','); if (GPS.pos && GPS.acc) o += `<circle cx="${x}" cy="${y}" r="${Math.max(GPS.acc * k, 3)}" fill="#2f80ed" opacity=".15"/>`; o += `<circle cx="${x}" cy="${y}" r="7" fill="#2f80ed" stroke="#fff" stroke-width="3"/>`; }
   if (U.target) { const [x, y] = S2(U.target).split(','); o += `<circle cx="${x}" cy="${y}" r="7" fill="#e4c85a" stroke="#fff" stroke-width="2"/>`; }
-  const m = [10, 20, 50, 100, 200, 500, 1000].find(v => v * k >= 60) || 1000;
-  o += `<g transform="translate(12,${H - 14})"><line x1="0" y1="0" x2="${m * k}" y2="0" stroke="#fff" stroke-width="3"/><text x="0" y="-6" fill="#fff" font-size="11">${m} m</text></g>`;
-  if (!esqPoints(c, true).length) o += `<text x="${W / 2}" y="22" text-anchor="middle" fill="#fff" font-size="12">Sin geometría de hoyos en este campo</text>`;
-  el.innerHTML = o + '</svg>'; I18N.apply(el);
+  const m = [10, 20, 50, 100, 200, 500, 1000].find(q => q * k >= 60) || 1000;
+  o += `<g transform="translate(12,${H - 14})"><line x1="0" y1="0" x2="${m * k}" y2="0" stroke="#fff" stroke-width="3"/><text x="0" y="-6" fill="#fff" font-size="11" stroke="#000" stroke-width=".4">${m} m</text></g>`;
+  if (T) o += `<text x="${W - 6}" y="${H - 5}" text-anchor="end" fill="#fff" font-size="9" stroke="#000" stroke-width=".3">${TILES[BASE].attr}</text>`;
+  if (!esqPoints(c, true).length) o += `<text x="${W / 2}" y="22" text-anchor="middle" fill="#fff" font-size="12" stroke="#000" stroke-width=".3">Sin geometría de hoyos en este campo</text>`;
+  v.setAttribute('width', W); v.setAttribute('height', H); v.innerHTML = o; I18N.apply(v);
 }
 function esqZoom(f, cx, cy) {
   const k2 = Math.min(Math.max(ESQ.k * f, .15), 30), r = k2 / ESQ.k;
@@ -163,12 +188,14 @@ function esqZoom(f, cx, cy) {
 }
 function esqInit() {
   const el = esqEl(); if (!el) return;
+  ESQ.tiles.clear(); ESQ.ok = 0; ESQ.err = 0;
+  el.innerHTML = '<svg id="esqt"></svg><svg id="esqv"></svg>';
   const rel = e => { const b = el.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
-  el.addEventListener('pointerdown', e => { el.setPointerCapture(e.pointerId); ESQ.ptr.set(e.pointerId, rel(e)); ESQ.moved = false; if (ESQ.ptr.size === 2) { const [a, b] = [...ESQ.ptr.values()]; ESQ.d0 = Math.hypot(a[0] - b[0], a[1] - b[1]); } });
+  el.addEventListener('pointerdown', e => { try { el.setPointerCapture(e.pointerId); } catch (x) {} ESQ.ptr.set(e.pointerId, rel(e)); ESQ.moved = false; if (ESQ.ptr.size === 2) { const [a, b] = [...ESQ.ptr.values()]; ESQ.d0 = Math.hypot(a[0] - b[0], a[1] - b[1]); } });
   el.addEventListener('pointermove', e => {
     if (!ESQ.ptr.has(e.pointerId)) return;
     const prev = ESQ.ptr.get(e.pointerId), now = rel(e);
-    if (ESQ.ptr.size === 1) { const dx = now[0] - prev[0], dy = now[1] - prev[1]; if (Math.abs(dx) + Math.abs(dy) > 0) { if (Math.hypot(dx, dy) > 1) ESQ.moved = true; ESQ.tx += dx; ESQ.ty += dy; ESQ.ptr.set(e.pointerId, now); esqDraw(); } }
+    if (ESQ.ptr.size === 1) { const dx = now[0] - prev[0], dy = now[1] - prev[1]; if (Math.hypot(dx, dy) > 1) ESQ.moved = true; if (dx || dy) { ESQ.tx += dx; ESQ.ty += dy; ESQ.ptr.set(e.pointerId, now); esqDraw(); } }
     else if (ESQ.ptr.size === 2) {
       ESQ.ptr.set(e.pointerId, now); const [a, b] = [...ESQ.ptr.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
       if (ESQ.d0) { ESQ.moved = true; esqZoom(d / ESQ.d0, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); } ESQ.d0 = d;
@@ -182,61 +209,16 @@ function esqInit() {
   el.addEventListener('pointerup', up); el.addEventListener('pointercancel', e => ESQ.ptr.delete(e.pointerId));
   el.addEventListener('wheel', e => { e.preventDefault(); const p = rel(e); esqZoom(e.deltaY < 0 ? 1.2 : 1 / 1.2, p[0], p[1]); }, { passive: false });
 }
-function applyBase() {
-  const el = esqEl(); if (el) el.style.display = BASE === 'esq' ? 'block' : 'none';
-  if (BASE !== 'esq' && MAP.map) {
-    Object.keys(MAP.layers).forEach(k => { if (k !== BASE && MAP.map.hasLayer(MAP.layers[k])) MAP.map.removeLayer(MAP.layers[k]); });
-    if (!MAP.map.hasLayer(MAP.layers[BASE])) MAP.layers[BASE].addTo(MAP.map);
-    MAP.map.invalidateSize(); drawHole();
-  } else { BASE = 'esq'; if (el) el.style.display = 'block'; esqFit(ESQ.whole); }
-}
-function setBase(b) { BASE = b; try { localStorage.setItem('ml-base', b); } catch (e) {} applyBase(); updateBaseBtn(); }
+function applyBase() { const el = esqEl(); if (el) el.className = 'esq ' + BASE; ESQ.ok = 0; ESQ.err = 0; ESQ.tiles.clear(); const t = el && el.querySelector('#esqt'); if (t) t.innerHTML = ''; esqFit(ESQ.whole); }
+function setBase(b) { BASE = b; try { localStorage.setItem('ml-base2', b); } catch (e) {} applyBase(); updateBaseBtn(); }
 function updateBaseBtn() { const e = $('#basebtn'); if (e) e.textContent = BASE === 'esq' ? 'Vista: Esquema' : BASE === 'sat' ? 'Vista: Satélite' : 'Vista: Mapa'; }
+function toggleBase() { setBase({ sat: 'osm', osm: 'esq', esq: 'sat' }[BASE] || 'sat'); setMapStatus(''); }
 function toggleWhole() {
-  ESQ.whole = !ESQ.whole;
-  if (BASE === 'esq') esqFit(ESQ.whole);
-  else if (MAP.map) { const c = curCourse(), pts = esqPoints(c, ESQ.whole); if (pts.length > 1) MAP.map.fitBounds(L.latLngBounds(pts), { padding: [28, 28], maxZoom: 19 }); else drawHole(); }
+  ESQ.whole = !ESQ.whole; esqFit(ESQ.whole);
   const e = $('#wholebtn'); if (e) e.textContent = ESQ.whole ? 'Ver hoyo' : 'Ver campo entero';
 }
-function toggleBase() { const o = ['esq', 'sat', 'osm']; let n = o[(o.indexOf(BASE) + 1) % 3]; if (n !== 'esq' && !MAP.map) n = 'esq'; setBase(n); }
-function curRound() { return S.rounds.find(r => r.id === U.round); }
-function curCourse() { const r = curRound(); return r ? C[r.courseId] : null; }
-function drawHole() {
-  if (!MAP.map) return;
-  if (BASE === 'esq') { esqFit(ESQ.whole); return; }
-  const c = curCourse(); if (!c) return;
-  const h = holeAt(c, U.hole);
-  if (MAP.layer) MAP.layer.remove();
-  MAP.layer = L.layerGroup().addTo(MAP.map);
-  if (MAP.tgt) { MAP.tgt.remove(); MAP.tgt = null; }
-  U.target = null;
-  const hasG = !!(h && h.green && h.green.c);
-  if (!h || (!h.line && !hasG)) { MAP.map.setView(curPos() || [c.lat, c.lon], 17); return; }
-  (h.fw || []).forEach(p => L.polygon(p, { color: '#7bd88f', weight: 1, fillOpacity: .18, interactive: false }).addTo(MAP.layer));
-  (h.hz || []).forEach(z => L.polygon(z.poly, { color: z.k === 'water' ? '#5ab0ff' : '#f1e0a0', weight: 1, fillOpacity: .6, interactive: false }).addTo(MAP.layer));
-  if (h.green && h.green.poly) L.polygon(h.green.poly, { color: '#c9ffb8', weight: 2, fillOpacity: .35, interactive: false }).addTo(MAP.layer);
-  if (h.line) {
-    L.polyline(h.line, { color: '#fff', weight: 2, dashArray: '6 6', opacity: .85, interactive: false }).addTo(MAP.layer);
-    L.circleMarker(h.line[0], { radius: 5, color: '#fff', fillColor: '#04372a', fillOpacity: 1, interactive: false }).addTo(MAP.layer);
-  }
-  if (hasG) L.circleMarker(h.green.c, { radius: 6, color: '#04372a', weight: 2, fillColor: '#e4c85a', fillOpacity: 1, interactive: false }).addTo(MAP.layer);
-  const pts = (h.line || []).concat(h.green && h.green.poly ? h.green.poly : []);
-  if (!pts.length && hasG) pts.push(h.green.c);
-  if (pts.length === 1) MAP.map.setView(pts[0], 18);
-  else MAP.map.fitBounds(L.latLngBounds(pts), { padding: [28, 28], maxZoom: 19 });
-}
-function updateMe() {
-  if (BASE === 'esq' && esqEl()) esqDraw();
-  if (!MAP.map) return;
-  const p = curPos();
-  if (!p) { if (MAP.me) { MAP.me.remove(); MAP.me = null; } if (MAP.acc) { MAP.acc.remove(); MAP.acc = null; } return; }
-  if (!MAP.me) MAP.me = L.circleMarker(p, { radius: 8, color: '#fff', weight: 3, fillColor: '#2f80ed', fillOpacity: 1, interactive: false }).addTo(MAP.map);
-  else MAP.me.setLatLng(p);
-  if (GPS.pos && GPS.acc) {
-    if (!MAP.acc) MAP.acc = L.circle(p, { radius: GPS.acc, color: '#2f80ed', weight: 1, fillOpacity: .12, interactive: false }).addTo(MAP.map);
-    else { MAP.acc.setLatLng(p); MAP.acc.setRadius(GPS.acc); }
-  }
-}
+function drawHole() { esqFit(ESQ.whole); }
+function updateMe() { if (esqEl()) esqDraw(); }
 function setPoint(kind, ll) {
   const c = curCourse(), h = holeAt(c, U.hole);
   if (kind === 'green') h.green = { c: ll, poly: null }; else h.teePt = ll;
@@ -247,14 +229,40 @@ function setPoint(kind, ll) {
 }
 function onMapClick(ll) {
   if (U.mark) { setPoint(U.mark, ll); return; }
-  if (!GPS.pos) { U.manual = ll; updateMe(); updateLive(); return; }   // sin GPS: el toque coloca tu posición
-  U.target = ll;
-  if (BASE === 'esq') esqDraw();
-  else if (MAP.map) {
-    if (MAP.tgt) MAP.tgt.setLatLng(ll);
-    else MAP.tgt = L.circleMarker(ll, { radius: 7, color: '#fff', weight: 2, fillColor: '#e4c85a', fillOpacity: 1, interactive: false }).addTo(MAP.map);
-  }
-  updateLive();
+  if (!GPS.pos) { U.manual = ll; updateLive(); return; }   // sin GPS: el toque coloca tu posición
+  U.target = ll; esqDraw(); updateLive();
+}
+
+/* ---------- Imágenes de hoyo (foto de la tarjeta, croquis…) guardadas en este dispositivo ---------- */
+const IMG = {
+  db: null,
+  open() { return this.db ? Promise.resolve(this.db) : new Promise((res, rej) => { const q = indexedDB.open('ml-img', 1); q.onupgradeneeded = () => q.result.createObjectStore('h'); q.onsuccess = () => { this.db = q.result; res(this.db); }; q.onerror = () => rej(q.error); }); },
+  async get(k) { const d = await this.open(); return new Promise(res => { const q = d.transaction('h').objectStore('h').get(k); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); }); },
+  async put(k, b) { const d = await this.open(); return new Promise((res, rej) => { const t = d.transaction('h', 'readwrite'); t.objectStore('h').put(b, k); t.oncomplete = res; t.onerror = () => rej(t.error); }); },
+  async del(k) { const d = await this.open(); return new Promise(res => { const t = d.transaction('h', 'readwrite'); t.objectStore('h').delete(k); t.oncomplete = res; t.onerror = res; }); }
+};
+const imgKey = () => { const r = curRound(); return r ? r.courseId + '|' + (U.hole % (curCourse() || { nHoles: 18 }).nHoles) : null; };
+function shrinkImage(file) {
+  return new Promise((res, rej) => {
+    const im = new Image(), u = URL.createObjectURL(file);
+    im.onload = () => { const s = Math.min(1, 1400 / Math.max(im.width, im.height)), cv = document.createElement('canvas'); cv.width = Math.round(im.width * s); cv.height = Math.round(im.height * s); cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height); URL.revokeObjectURL(u); cv.toBlob(b => b ? res(b) : rej(new Error('img')), 'image/jpeg', .8); };
+    im.onerror = () => { URL.revokeObjectURL(u); rej(new Error('img')); };
+    im.src = u;
+  });
+}
+let imgUrl = null;
+async function holeImgInit() {
+  const bar = $('#imgbar'), key = imgKey(); if (!bar || !key) return;
+  if (imgUrl) { URL.revokeObjectURL(imgUrl); imgUrl = null; }
+  let blob = null; try { blob = await IMG.get(key); } catch (e) {}
+  if (!$('#imgbar') || imgKey() !== key) return;
+  const b2 = $('#imgbar');
+  if (blob) {
+    imgUrl = URL.createObjectURL(blob);
+    b2.innerHTML = `<button class="btn ghost sm" data-a="imgShow">🖼 Ver imagen del hoyo</button><button class="btn ghost sm" data-a="imgPick">Cambiar imagen</button>${delBtn('delImg', '', 'Quitar imagen')}`;
+    const v = $('#himgv'); if (v) { v.innerHTML = `<button class="btn sm himgx" data-a="imgShow">✕</button><img src="${imgUrl}" alt="">`; }
+  } else b2.innerHTML = `<button class="btn ghost sm" data-a="imgPick">🖼 Añadir imagen del hoyo</button><span class="muted" style="font-size:12px">p. ej. foto de la tarjeta del campo</span>`;
+  I18N.apply(b2);
 }
 
 /* ---------- Distancias en vivo ---------- */
@@ -313,7 +321,7 @@ const delBtn = (act, id, txt) => `<button class="btn danger sm" data-a="${act}" 
 function render() {
   const p = activeP();
   const mapNeeded = U.tab === 'play' && U.round && U.view === 'hole';
-  if (!mapNeeded && MAP.el && MAP.el.parentNode) MAP.el.parentNode.removeChild(MAP.el);
+  if (!mapNeeded) ESQ.tiles.clear();
   $('#app').innerHTML =
     `<header class="top"><div class="brand">${logo}<div><div class="t">Magnolia Links</div><div class="s">Club de golf privado</div></div></div>
     <div class="hctl"><div class="langchip"><select data-f="lang" aria-label="Idioma">${I18N.LANGS.map(([k, l]) => `<option value="${k}" ${I18N.lang === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
@@ -325,13 +333,7 @@ function render() {
   if (mapNeeded) {
     const slot = $('#mapslot');
     if (slot) {
-      ESQ.whole = false; esqInit();
-      if (ensureMap()) {
-        slot.appendChild(MAP.el);
-        setTimeout(() => { if (MAP.map) MAP.map.invalidateSize(); }, 300);
-        setTimeout(() => { if (BASE !== 'esq' && !MAP.ok) { setBase('esq'); setMapStatus('El mapa de fondo no ha cargado: se muestra el esquema del campo.'); } }, 6000);
-      } else if (BASE !== 'esq') BASE = 'esq';
-      applyBase(); updateBaseBtn();
+      ESQ.whole = false; esqInit(); applyBase(); updateBaseBtn(); holeImgInit();
     }
     updateLive();
   }
@@ -461,10 +463,11 @@ function holeView(r, c, k, a, b) {
   return `${summaryHtml(k)}
   <div class="chips">${Array.from({ length: b - a }, (_, j) => a + j).map(j => `<button class="${j === i ? 'cur' : (r.holes[j].s != null ? 'done' : '')}" data-a="gh" data-id="${j}">${j + 1}</button>`).join('')}</div>
   ${`<div class="distboard"><div><b id="d-f">–</b><span>Frente</span></div><div class="c"><b id="d-c">–</b><span>Centro</span></div><div><b id="d-b">–</b><span>Fondo</span></div></div>
-   <div id="mapslot" class="mapslot"><div id="esq" class="esq"></div></div><div id="mapstat" class="msg" style="display:none"></div><div class="maptools"><span id="gpsinfo" class="muted"></span><button class="btn ghost sm" id="wholebtn" data-a="toggleWhole">Ver campo entero</button><button class="btn ghost sm" id="basebtn" data-a="toggleBase">Vista: Esquema</button></div>
+   <div id="mapslot" class="mapslot"><div id="esq" class="esq"></div><div id="himgv" class="himgv" style="display:none"></div></div><div id="mapstat" class="msg" style="display:none"></div><div class="maptools"><span id="gpsinfo" class="muted"></span><button class="btn ghost sm" id="wholebtn" data-a="toggleWhole">Ver campo entero</button><button class="btn ghost sm" id="basebtn" data-a="toggleBase">Vista: Esquema</button></div>
    <div id="sugg"></div>
    ${!(hc.green && hc.green.c) ? '<div class="msg">Este hoyo no tiene green en el mapa. Márcalo una vez (queda guardado): toca «Marcar green» y luego el green en el mapa, o ponte en el green y usa «Mi posición = green».</div>' : ''}
    ${U.mark ? `<div class="msg">Toca en el mapa dónde está ${U.mark === 'green' ? 'el centro del green' : 'la salida'}. <a href="#" data-a="markMode" data-id="">Cancelar</a></div>` : ''}
+   <div id="imgbar" class="btns tools"></div><input type="file" id="himg" accept="image/*" hidden>
    <div class="btns tools"><button class="btn ghost sm" data-a="markMode" data-id="green">Marcar green</button><button class="btn ghost sm" data-a="markMode" data-id="tee">Marcar salida</button><button class="btn ghost sm" data-a="markHere" data-id="green">Mi posición = green</button></div>
    <div id="hzl" class="hzl"></div><div id="tgt" class="note" style="margin:4px 0 8px"></div>`}
   <div class="card"><div class="hhead"><div class="hnum">Hoyo ${i + 1}</div><div class="muted">Par ${hc.par} · HCP ${hc.si}${len ? ' · ' + len + ' m' : ''}${rc ? '<br>' + '● '.repeat(Math.min(rc, 6)) + ' ventaja: ' + rc + (rc > 1 ? ' golpes' : ' golpe') + '<br>objetivo neto: ' + (hc.par + rc) + ' golpes = ' + 2 + ' pts' : '<br>sin golpes de ventaja'}</div></div>
@@ -761,6 +764,9 @@ const A = {
   undoClub() { setHole(h => { h.clubs.pop(); }); },
   toggleBase() { toggleBase(); },
   toggleWhole() { toggleWhole(); },
+  imgPick() { const f = $('#himg'); if (f) f.click(); },
+  imgShow() { const v = $('#himgv'); if (v) v.style.display = v.style.display === 'none' ? 'block' : 'none'; },
+  delImg() { const k = imgKey(); if (k) IMG.del(k).then(() => { U.confirm = null; render(); }); },
   markMode(id) { U.mark = id || null; render(); },
   markHere(id) { const p = curPos(); if (!p) { U.msg = 'Aún no tengo tu posición: espera al GPS o toca el mapa para colocarte.'; render(); return; } setPoint(id, p); },
   saveRound() { const r = curRound(); if (!r) return; r.done = true; save(); U.round = null; gpsStop(); U.tab = 'hcp'; render(); window.scrollTo(0, 0); },
@@ -805,6 +811,12 @@ document.addEventListener('click', e => {
   if (A[a]) A[a](id);
 });
 document.addEventListener('change', e => {
+  if (e.target.id === 'himg') {
+    const f = e.target.files && e.target.files[0], k = imgKey(); if (!f || !k) return;
+    shrinkImage(f).then(b => IMG.put(k, b)).then(() => { render(); const v = $('#himgv'); setTimeout(() => { if ($('#himgv')) $('#himgv').style.display = 'block'; }, 150); })
+      .catch(() => { U.msg = 'No se pudo guardar la imagen.'; render(); });
+    return;
+  }
   const t = e.target, f = t.dataset && t.dataset.f; if (!f) return;
   if (f === 'lang') { I18N.set(t.value); render(); }
   else if (f === 'active') { S.active = t.value; U.round = null; save(); render(); }
