@@ -39,3 +39,11 @@ const rz9={range:[0,9],tee:'yellow',holes:rz.holes};const kz9=L.calcRound(rz9,z,
 console.log('OK todo',course2.holes.map(h=>[h.n,h.par,h.si,h.len]));
 { const Lb=require('./lib.js'); const r=Lb.resolveRating({cr:69.4,slope:139},35,9); console.assert(r.fixed && Math.abs(r.rating.cr-34.7)<1e-9,'18->9');
   console.assert(Lb.courseHcp(9.3,r.rating,35,9)===5,'ch goiburu 9h'); console.assert(Lb.resolveRating({cr:120,slope:139},35,9).rating===null,'absurdo'); console.log('OK resolveRating'); }
+{ const Lb=require('./lib.js');
+  const course={id:'c',name:'T',nHoles:9,holes:Array.from({length:9},(_,i)=>({par:[4,3,5][i%3],si:i+1}))};
+  const mk=(s,p,f,id)=>({r:{id,date:'2026-01-0'+id,tee:'white',range:[0,9],holes:s.map((x,i)=>({s:x,p:p[i],f:f[i],g:null,clubs:i==0?['d']:[]}))}});
+  const rows=[1,2].map(id=>{const r=mk([5,3,6,5,4,5,4,3,5],[2,2,3,2,1,2,2,3,2],['left',null,'hit','hit',null,'right','hit',null,'hit'],id).r;return {r,c:course,k:Lb.calcRound(r,course,10)}});
+  const a=Lb.analyze(rows);
+  console.assert(a.nh===18 && a.rel.par>0 && a.byPar[3].n===6 && a.putts.n===18 && a.putts.p3===4 && a.fw.n===12 && a.fw.left===2 && a.clubs.d===2,'analyze '+JSON.stringify(a.rel));
+  console.assert(a.rounds.length===2 && a.avgVs18!=null && a.courses.c.rounds===2 && a.courses.c.holes[0].n===2,'analyze2');
+  console.assert(Lb.analyze(rows,{last:1}).n===1,'last'); console.log('OK analyze', a.avgVs18, a.avgSf18, a.avgPutts18, JSON.stringify(a.scr)); }

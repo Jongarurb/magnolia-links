@@ -309,9 +309,10 @@ const IC = {
   play: '<path d="M6 21V3"/><path d="M6 4h12l-3 4 3 4H6"/>',
   hcp: '<path d="M3 20h18"/><path d="M5 16l5-6 3 3 6-8"/>',
   players: '<circle cx="12" cy="8" r="3.5"/><path d="M5 21c0-4 3-6 7-6s7 2 7 6"/>',
+  stats: '<path d="M4 20V11"/><path d="M10 20V4"/><path d="M16 20v-9"/><path d="M2 20h20"/>',
   bag: '<path d="M8 3h8l1 4H7z"/><path d="M7 7l-1 14h12L17 7"/><path d="M10 11h4"/>'
 };
-const TABS = [['home', 'Inicio'], ['play', 'Jugar'], ['hcp', 'Hándicap'], ['players', 'Jugadores'], ['bag', 'Bolsa']];
+const TABS = [['home', 'Inicio'], ['play', 'Jugar'], ['hcp', 'Hándicap'], ['stats', 'Análisis'], ['players', 'Jugadores'], ['bag', 'Bolsa']];
 const logo = '<svg width="34" height="34" viewBox="0 0 34 34"><circle cx="17" cy="17" r="15.5" fill="none" stroke="#e4c85a" stroke-width="1.5"/><path d="M13 27V7" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/><path d="M13 8h10l-2.5 3.5L23 15H13z" fill="#e4c85a"/><ellipse cx="17" cy="27.5" rx="7" ry="1.8" fill="#e4c85a" opacity=".5"/></svg>';
 const empty = t => `<div class="empty">${t}</div>`;
 const fld = (l, n, v, t, x) => `<label class="f"><span>${l}</span><input name="${n}" type="${t || 'text'}" value="${esc(v)}" ${x || ''}></label>`;
@@ -528,6 +529,92 @@ function viewHcp() {
     <p class="note">● = diferencial usado. Diferencial = (113 ÷ slope) × (golpes ajustados − CR); golpes limitados a doble bogey neto. En 9 hoyos se suma el diferencial esperado de los otros 9 (0,52 × índice + 1,2). Estimación orientativa: el hándicap oficial lo emite la RFEG.</p></div>`;
 }
 
+/* --- Análisis estadístico --- */
+const fmtN = (x, d = 1) => x == null || isNaN(x) ? '–' : Number(x).toFixed(d).replace('.', ',');
+const fmtV = x => x == null ? '–' : (x > 0 ? '+' : '') + fmtN(x);
+function trendChart(rounds, series, o) {
+  // series: [{key,color,label}]; o: {fmt, zero, dec}
+  const W = 320, H = 150, PL = 32, PR = 10, PT = 12, PB = 24;
+  const pts = series.map(se => rounds.map((r, i) => ({ i, v: r[se.key] })).filter(p => p.v != null));
+  const all = [].concat(...pts).map(p => p.v);
+  if (!all.length) return '<p class="note">Sin datos todavía para esta gráfica.</p>';
+  let mn = Math.min(...all), mx = Math.max(...all); if (o.zero) { mn = Math.min(mn, 0); mx = Math.max(mx, 0); }
+  if (mx - mn < 2) { mx += 1; mn -= 1; } const pad = (mx - mn) * .1; mn -= pad; mx += pad;
+  const nx = Math.max(rounds.length - 1, 1), X = i => PL + (W - PL - PR) * (rounds.length === 1 ? .5 : i / nx), Y = v => PT + (H - PT - PB) * (1 - (v - mn) / (mx - mn));
+  let g = ''; for (let t = 0; t <= 3; t++) { const v = mn + (mx - mn) * t / 3, y = Y(v); g += `<line x1="${PL}" y1="${y.toFixed(1)}" x2="${W - PR}" y2="${y.toFixed(1)}" stroke="#e7e0c8"/><text x="${PL - 4}" y="${(y + 3).toFixed(1)}" font-size="9" text-anchor="end" fill="#6b6b5a">${fmtN(v, o.dec == null ? 0 : o.dec)}</text>`; }
+  if (o.zero) g += `<line x1="${PL}" y1="${Y(0).toFixed(1)}" x2="${W - PR}" y2="${Y(0).toFixed(1)}" stroke="#04372a" stroke-width="1.2"/>`;
+  let body = '';
+  series.forEach((se, si) => {
+    const p = pts[si]; if (!p.length) return;
+    body += `<polyline fill="none" stroke="${se.color}" stroke-width="1.6" stroke-opacity=".55" points="${p.map(q => X(q.i).toFixed(1) + ',' + Y(q.v).toFixed(1)).join(' ')}"/>`;
+    if (p.length >= 4) { const ma = p.map((q, j) => { const w = p.slice(Math.max(0, j - 2), j + 1); return { i: q.i, v: w.reduce((a, x) => a + x.v, 0) / w.length }; }); body += `<polyline fill="none" stroke="${se.color}" stroke-width="3" points="${ma.map(q => X(q.i).toFixed(1) + ',' + Y(q.v).toFixed(1)).join(' ')}"/>`; }
+    body += p.map(q => `<circle cx="${X(q.i).toFixed(1)}" cy="${Y(q.v).toFixed(1)}" r="3.2" fill="${se.color}"/>`).join('');
+  });
+  const d0 = rounds[0].date, d1 = rounds[rounds.length - 1].date, sd = d => d.slice(8, 10) + '/' + d.slice(5, 7);
+  const ax = `<text x="${PL}" y="${H - 6}" font-size="9" fill="#6b6b5a">${sd(d0)}</text>` + (rounds.length > 1 ? `<text x="${W - PR}" y="${H - 6}" font-size="9" text-anchor="end" fill="#6b6b5a">${sd(d1)}</text>` : '');
+  const leg = series.length > 1 ? `<div class="legend">${series.map(se => `<span><i style="background:${se.color}"></i>${se.label}</span>`).join('')}</div>` : '';
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%">${g}${body}${ax}</svg>${leg}${rounds.length >= 4 ? '<p class="note" style="margin:4px 0 0">Línea gruesa = media móvil de 3 rondas.</p>' : ''}`;
+}
+const barRows = (items, max, cls) => items.map(it => `<div class="bar"><span>${it.l}</span><div class="bt"><i class="${cls || ''}" style="width:${max ? Math.max(2, Math.round(100 * Math.abs(it.v) / max)) : 0}%;${it.color ? 'background:' + it.color : ''}"></i></div><b>${it.t}</b></div>`).join('');
+function viewStats() {
+  const p = activeP(); if (!p) return empty('Crea primero un jugador.');
+  const s = ser(p.id), A = Lib.analyze(s.rs, { last: U.stN || 0 });
+  const seg = `<div class="seg" style="margin:10px 0 0">${[[0, 'Todas'], [10, 'Últimas 10'], [5, 'Últimas 5']].map(([v, l]) => `<button class="${(U.stN || 0) === v ? 'on' : ''}" data-a="stN" data-id="${v}">${l}</button>`).join('')}</div>`;
+  if (!A.n) return `<div class="board"><div class="label">${esc(p.name)}</div><div class="hi" style="font-size:30px">Análisis</div><div class="sub">Estadísticas de cada jugador a partir de sus tarjetas.</div></div>${empty('Guarda al menos una tarjeta para ver el análisis.')}`;
+  const R = A.rel, nh = A.nh || 1, pc = x => Math.round(100 * x / nh);
+  const tiles = [['Rondas', A.n], ['Golpes (18)', fmtN(A.avgGross18)], ['Vs par (18)', fmtV(A.avgVs18)], ['Stableford (18)', fmtN(A.avgSf18, 0)], ['Putts (18)', fmtN(A.avgPutts18)],
+    ['Mejor ronda', A.best ? fmtV(A.best.vs18) : '–']];
+  const fwP = A.fw.n ? Math.round(100 * A.fw.hit / A.fw.n) : null;
+  const girN = A.byPar[3].girN + A.byPar[4].girN + A.byPar[5].girN, girH = A.byPar[3].gir + A.byPar[4].gir + A.byPar[5].gir, girP = girN ? Math.round(100 * girH / girN) : null;
+  // ---- conclusiones
+  const ins = [];
+  if (A.trend) ins.push(`Últimas 3 rondas: ${fmtV(A.trend.last)} sobre par (18 hoyos), ${A.trend.delta <= 0 ? 'mejor' : 'peor'} que las anteriores en ${fmtN(Math.abs(A.trend.delta))} golpes.`);
+  const pars = [3, 4, 5].filter(q => A.byPar[q].n >= 3).map(q => [q, A.byPar[q].rel / A.byPar[q].n]);
+  if (pars.length > 1) { pars.sort((a, b) => b[1] - a[1]); ins.push(`Donde más pierdes: par ${pars[0][0]} (${fmtV(pars[0][1])} por hoyo). Donde mejor: par ${pars[pars.length - 1][0]} (${fmtV(pars[pars.length - 1][1])}).`); }
+  if (A.putts.n >= 9) ins.push(`3 putts o más en el ${Math.round(100 * A.putts.p3 / A.putts.n)}% de los hoyos (${fmtN(A.putts.p3 / A.n)} por ronda). Media: ${fmtN(A.putts.sum / A.putts.n, 2)} putts por hoyo.`);
+  if (A.putts.onGirN >= 5 && A.putts.offGirN >= 5) ins.push(`Con green en regulación haces ${fmtN(A.putts.onGir / A.putts.onGirN, 2)} putts de media; sin él, ${fmtN(A.putts.offGir / A.putts.offGirN, 2)}.`);
+  if (A.fw.n >= 10 && A.fw.left + A.fw.right >= 5) ins.push(`Cuando fallas la calle, ${A.fw.left >= A.fw.right ? 'vas más a la izquierda' : 'vas más a la derecha'} (${Math.round(100 * Math.max(A.fw.left, A.fw.right) / (A.fw.left + A.fw.right))}% de los fallos).`);
+  if (A.scr.att >= 8) ins.push(`Salvas el par en el ${Math.round(100 * A.scr.made / A.scr.att)}% de los greens que fallas (${A.scr.made} de ${A.scr.att}).`);
+  if (R.dbl) ins.push(`Dobles bogeys o peor: ${fmtN(R.dbl / A.n)} por ronda (${pc(R.dbl)}% de los hoyos).`);
+  // ---- distribución de resultados
+  const segs = [['Eagle o mejor', R.eagle, '#c9a227'], ['Birdie', R.birdie, '#2f9e6b'], ['Par', R.par, '#7fb89c'], ['Bogey', R.bogey, '#e0b97c'], ['Doble o peor', R.dbl, '#b0583c']];
+  const stack = `<div class="stack">${segs.map(([l, v, c]) => v ? `<i style="width:${(100 * v / nh).toFixed(1)}%;background:${c}" title="${l}">${pc(v) >= 7 ? pc(v) + '%' : ''}</i>` : '').join('')}</div><div class="legend">${segs.map(([l, v, c]) => `<span><i style="background:${c}"></i>${l} ${pc(v)}%</span>`).join('')}</div>`;
+  // ---- por tipo de hoyo
+  const pr = [3, 4, 5].filter(q => A.byPar[q].n).map(q => ({ l: 'Par ' + q, v: A.byPar[q].rel / A.byPar[q].n, t: fmtV(A.byPar[q].rel / A.byPar[q].n) + (A.byPar[q].girN ? ' · GIR ' + Math.round(100 * A.byPar[q].gir / A.byPar[q].girN) + '%' : ''), color: A.byPar[q].rel / A.byPar[q].n > 1 ? '#b0583c' : '#c9a227' }));
+  const pmax = Math.max(1, ...pr.map(x => Math.abs(x.v)));
+  // ---- putts
+  const pt = A.putts, pn = pt.n || 1;
+  const putBars = pt.n ? barRows([{ l: '1 o menos', v: pt.p1 / pn, t: Math.round(100 * pt.p1 / pn) + '%' }, { l: '2 putts', v: pt.p2 / pn, t: Math.round(100 * pt.p2 / pn) + '%' }, { l: '3 o más', v: pt.p3 / pn, t: Math.round(100 * pt.p3 / pn) + '%', color: '#b0583c' }], 1) : '<p class="note">Apunta los putts en la tarjeta para ver su análisis.</p>';
+  // ---- calles
+  const fwBars = A.fw.n ? barRows([{ l: '◀ Izquierda', v: A.fw.left, t: Math.round(100 * A.fw.left / A.fw.n) + '%' }, { l: '● En calle', v: A.fw.hit, t: Math.round(100 * A.fw.hit / A.fw.n) + '%', color: '#2f9e6b' }, { l: 'Derecha ▶', v: A.fw.right, t: Math.round(100 * A.fw.right / A.fw.n) + '%' }], A.fw.n) : '<p class="note">Apunta las calles (izquierda, calle, derecha) para ver su análisis.</p>';
+  // ---- campos
+  const crs = Object.values(A.courses);
+  if (!crs.some(c => c.id === U.stCourse)) U.stCourse = (crs.slice().sort((a, b) => b.rounds - a.rounds)[0] || {}).id;
+  const cc = A.courses[U.stCourse];
+  const holeGrid = cc ? `<div class="hgrid">${cc.holes.map((h, i) => { const a = h.n ? h.rel / h.n : null, col = a == null ? '#eee' : a <= .25 ? '#bfe3cf' : a <= 1 ? '#f1e0a0' : '#e3a58f'; return `<div style="background:${col}"><small>${i + 1}</small><b>${a == null ? '–' : fmtV(a)}</b><em>par ${h.par}</em></div>`; }).join('')}</div>` : '';
+  // ---- palos
+  const cl = Object.entries(A.clubs).map(([id, n]) => ({ c: S.clubs.find(x => x.id === id), n })).filter(x => x.c).sort((a, b) => b.n - a.n).slice(0, 8);
+  const clubName = c => esc([c.brand, c.model, c.label].filter(Boolean).join(' ') || c.type);
+  const clubBars = cl.length ? barRows(cl.map(x => ({ l: clubName(x.c), v: x.n, t: x.n })), cl[0].n) : '<p class="note">Anota los palos usados en cada hoyo para ver cuáles empleas más.</p>';
+  const rounds = A.rounds, sf = [{ key: 'sf18', color: '#006747', label: 'Stableford' }];
+  return `<div class="board"><div class="label">${esc(p.name)}</div><div class="hi" style="font-size:30px">Análisis</div><div class="sub">${A.n} ${A.n === 1 ? 'tarjeta' : 'tarjetas'} · ${A.nh} hoyos anotados · índice ${s.hi.toFixed(1)}</div>${seg}</div>
+   <div class="tiles" style="margin-bottom:14px">${tiles.map(([l, v]) => `<div class="tile"><b>${v}</b><span>${l}</span></div>`).join('')}
+    <div class="tile"><b>${fwP != null ? fwP + '%' : '–'}</b><span>Calles</span></div><div class="tile"><b>${girP != null ? girP + '%' : '–'}</b><span>GIR</span></div><div class="tile"><b>${A.scr.att ? Math.round(100 * A.scr.made / A.scr.att) + '%' : '–'}</b><span>Par salvado</span></div></div>
+   ${ins.length ? `<div class="card"><h3>Lo que dicen tus tarjetas</h3><ul class="ins">${ins.map(x => `<li>${x}</li>`).join('')}</ul></div>` : ''}
+   <div class="card"><h3>Golpes sobre par (18 hoyos)</h3>${trendChart(rounds, [{ key: 'vs18', color: '#006747', label: 'Vs par' }], { zero: true })}</div>
+   <div class="card"><h3>Stableford (18 hoyos)</h3>${trendChart(rounds, sf, { dec: 0 })}</div>
+   <div class="card"><h3>Putts por ronda (18 hoyos)</h3>${trendChart(rounds, [{ key: 'putts18', color: '#8a6d12', label: 'Putts' }], {})}</div>
+   <div class="card"><h3>Calles y greens en regulación</h3>${trendChart(rounds, [{ key: 'fw', color: '#2f9e6b', label: 'Calles %' }, { key: 'gir', color: '#c9a227', label: 'GIR %' }], { dec: 0 })}</div>
+   <div class="card"><h3>Diferencial por ronda</h3>${trendChart(rounds, [{ key: 'diff', color: '#04372a', label: 'Diferencial' }], {})}</div>
+   <div class="card"><h3>Resultados por hoyo</h3>${stack}</div>
+   <div class="card"><h3>Por tipo de hoyo</h3>${pr.length ? barRows(pr, pmax) : ''}<p class="note" style="margin-bottom:0">Media de golpes sobre par por hoyo.</p></div>
+   <div class="card"><h3>Putts</h3>${putBars}${pt.n ? `<p class="note" style="margin-bottom:0">${fmtN(pt.sum / pt.n, 2)} putts por hoyo.</p>` : ''}</div>
+   <div class="card"><h3>Calles</h3>${fwBars}</div>
+   <div class="card"><h3>Por campo</h3>${crs.map(c => `<div class="row" data-a="stCourseSel" data-id="${esc(c.id)}"><div class="main"><b>${esc(c.name)}</b><span>${c.rounds} ${c.rounds === 1 ? 'ronda' : 'rondas'}</span></div><div class="num">${c.vsN ? fmtV(c.vsSum / c.vsN) : '–'}</div></div>`).join('')}
+    ${cc ? `<h3 style="margin-top:14px">Hoyo a hoyo · ${esc(cc.name)}</h3>${holeGrid}<p class="note" style="margin-bottom:0">Media de golpes sobre par en cada hoyo; en rojo, los que más te cuestan.</p>` : ''}</div>
+   <div class="card"><h3>Palos más usados</h3>${clubBars}</div>`;
+}
+
 /* --- Jugadores --- */
 function viewPlayers() {
   return `<div class="card"><h3>Jugadores</h3>${S.players.length ? S.players.map(p => { const st = stats(p.id); return `<div class="row" style="cursor:default"><div class="main"><b>${esc(p.name)}${p.id === S.active ? ' ✦' : ''}</b><span>Inicial ${p.hi.toFixed(1)} · Actual ${st.hi.toFixed(1)} · ${st.n} tarjetas${p.lic ? ' · Lic. ' + esc(p.lic) : ''}</span></div>
@@ -556,7 +643,7 @@ function viewBag() {
    <div class="card"><h3>En la bolsa</h3>${inBag.length ? inBag.map(clubCard).join('') : empty('Tu bolsa está vacía. Añade palos y mételos en la bolsa.')}</div>
    <div class="card"><h3>Armario</h3>${rest.length ? rest.map(clubCard).join('') : empty('No tienes más palos en el armario.')}</div>`;
 }
-const VIEWS = { home: viewHome, play: viewPlay, hcp: viewHcp, players: viewPlayers, bag: viewBag };
+const VIEWS = { home: viewHome, play: viewPlay, hcp: viewHcp, stats: viewStats, players: viewPlayers, bag: viewBag };
 
 /* ---------- Modales ---------- */
 const dl = (id, arr) => `<datalist id="${id}">${arr.map(x => `<option value="${esc(x)}">`).join('')}</datalist>`;
@@ -776,6 +863,8 @@ const A = {
   undoClub() { setHole(h => { h.clubs.pop(); }); },
   toggleBase() { toggleBase(); },
   toggleWhole() { toggleWhole(); },
+  stN(id) { U.stN = +id; render(); },
+  stCourseSel(id) { U.stCourse = id; render(); },
   async locate() {
     const c = curCourse(); if (!c) return;
     const db = CourseDB.match({ id: c.id, name: c.name, lat: c.lat, lon: c.lon });

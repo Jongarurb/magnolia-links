@@ -14,7 +14,7 @@ function build() {
   (root.I18N_PHRASE || []).forEach(r => { if (r[i]) PH.push([r[0], r[i]]); });
   PH.sort((a, b) => b[0].length - a[0].length);
 }
-const NUM = /\d+(?:[.,]\d+)?/g;
+const NUM = /[+-]?\d+(?:[.,]\d+)?/g;
 function tr(text) {
   if (lang === 'es' || !text) return text;
   if (!EX) build();

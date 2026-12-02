@@ -1,4 +1,4 @@
-const V='ml-v11',SHELL=['./','index.html','style.css','lib.js','osm.js','data.js','db.js','app.js','i18n.js','lang.js','manifest.webmanifest','icon.svg','icon-192.png'];
+const V='ml-v13',SHELL=['./','index.html','style.css','lib.js','osm.js','data.js','db.js','app.js','i18n.js','lang.js','manifest.webmanifest','icon.svg','icon-192.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(V).then(c=>Promise.all(SHELL.map(u=>c.add(u).catch(()=>{})))).then(()=>self.skipWaiting()))});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==V).map(x=>caches.delete(x)))).then(()=>self.clients.claim()))});
 self.addEventListener('fetch',e=>{

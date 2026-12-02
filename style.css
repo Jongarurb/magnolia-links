@@ -114,3 +114,11 @@ a{color:var(--green)}
 .himgv img{display:block;width:100%;height:auto;min-width:100%}
 .himgx{position:fixed;top:calc(70px + env(safe-area-inset-top));right:14px;z-index:6}
 .maptools{flex-wrap:wrap;gap:6px}
+
+.bar{display:flex;align-items:center;gap:8px;margin:7px 0;font-size:14px}.bar>span{flex:0 0 38%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bar .bt{flex:1;background:#efe9d3;border-radius:4px;height:14px;overflow:hidden}.bar .bt i{display:block;height:100%;background:#c9a227;border-radius:4px}.bar b{flex:0 0 auto;font-weight:600;min-width:34px;text-align:right}
+.stack{display:flex;height:26px;border-radius:6px;overflow:hidden;margin:6px 0;border:1px solid #d9d2b8}.stack i{display:flex;align-items:center;justify-content:center;font-style:normal;font-size:11px;color:#04372a;font-weight:700}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:#4a4a3c;margin-top:4px}.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px}
+.hgrid{display:grid;grid-template-columns:repeat(9,1fr);gap:4px}.hgrid div{border-radius:6px;padding:4px 2px;text-align:center;line-height:1.15}.hgrid small{display:block;font-size:10px;color:#4a4a3c}.hgrid b{display:block;font-size:12px}.hgrid em{display:block;font-size:9px;font-style:normal;color:#6b6b5a}
+ul.ins{margin:0;padding-left:18px}ul.ins li{margin:6px 0;line-height:1.35}
+nav.tabs button{font-size:9px;letter-spacing:.5px}

@@ -163,6 +163,50 @@ function calcRound(r, course, hi) {
   return k;
 }
 // evolución del índice: tarjetas completas en orden cronológico
+// ---------- Análisis estadístico de un jugador ----------
+// rows = elementos de series().rs ({r, k, c}); opts.last = nº de últimas rondas (0 = todas)
+function analyze(rowsAll, opts) {
+  opts = opts || {};
+  const rows = opts.last ? rowsAll.slice(-opts.last) : rowsAll.slice();
+  const out = { n: rows.length, rounds: [], rel: { eagle: 0, birdie: 0, par: 0, bogey: 0, dbl: 0 }, nh: 0,
+    byPar: { 3: { n: 0, rel: 0, gir: 0, girN: 0 }, 4: { n: 0, rel: 0, gir: 0, girN: 0 }, 5: { n: 0, rel: 0, gir: 0, girN: 0 } },
+    putts: { n: 0, sum: 0, p1: 0, p2: 0, p3: 0, onGir: 0, onGirN: 0, offGir: 0, offGirN: 0 },
+    fw: { n: 0, hit: 0, left: 0, right: 0 }, scr: { att: 0, made: 0 }, clubs: {}, courses: {}, best: null };
+  rows.forEach(({ r, k, c }) => {
+    const nn = k.total, sc = 18 / nn;
+    const rd = { id: r.id, date: r.date, course: c.name, tee: r.tee, holes: nn, complete: k.complete,
+      gross: k.complete ? k.gross : null, vs: k.complete ? k.vs : null, vs18: k.complete ? r1(k.vs * sc) : null, sf18: k.complete ? r1(k.sf * sc) : null,
+      putts18: k.pn === nn ? r1(k.putts * sc) : null, fw: k.fn ? Math.round(100 * k.fh / k.fn) : null, gir: k.gn ? Math.round(100 * k.gh / k.gn) : null, diff: k.diff, est: k.est };
+    out.rounds.push(rd);
+    if (rd.complete && (!out.best || rd.vs18 < out.best.vs18)) out.best = rd;
+    const cs = out.courses[c.id] = out.courses[c.id] || { id: c.id, name: c.name, nHoles: c.nHoles, rounds: 0, vsSum: 0, vsN: 0, holes: c.holes.map(h => ({ par: h.par, n: 0, rel: 0 })) };
+    cs.rounds++; if (rd.complete) { cs.vsSum += rd.vs18; cs.vsN++; }
+    const [a, b] = r.range;
+    for (let i = a; i < b; i++) {
+      const hc = holeAt(c, i), h = r.holes[i] || {};
+      (h.clubs || []).forEach(id => { out.clubs[id] = (out.clubs[id] || 0) + 1; });
+      if (h.s == null) continue;
+      const rel = h.s - hc.par, g = girOf(h, hc.par), bp = out.byPar[hc.par];
+      out.nh++;
+      if (h.s === 1 || rel <= -2) out.rel.eagle++; else if (rel === -1) out.rel.birdie++; else if (rel === 0) out.rel.par++; else if (rel === 1) out.rel.bogey++; else out.rel.dbl++;
+      if (bp) { bp.n++; bp.rel += rel; if (g != null) { bp.girN++; if (g) bp.gir++; } }
+      const ch = cs.holes[i % c.nHoles]; if (ch) { ch.n++; ch.rel += rel; }
+      if (h.p != null) {
+        const p = out.putts; p.n++; p.sum += h.p; if (h.p <= 1) p.p1++; else if (h.p === 2) p.p2++; else p.p3++;
+        if (g === true) { p.onGir += h.p; p.onGirN++; } else if (g === false) { p.offGir += h.p; p.offGirN++; }
+      }
+      if (hc.par > 3 && h.f) { out.fw.n++; if (h.f === 'hit') out.fw.hit++; else if (h.f === 'left') out.fw.left++; else if (h.f === 'right') out.fw.right++; }
+      if (g === false) { out.scr.att++; if (rel <= 0) out.scr.made++; }
+    }
+  });
+  const sc = out.rounds.filter(x => x.complete), avg = a => a.length ? r1(a.reduce((s, x) => s + x, 0) / a.length) : null;
+  out.avgVs18 = avg(sc.map(x => x.vs18)); out.avgSf18 = avg(sc.map(x => x.sf18));
+  out.avgPutts18 = avg(out.rounds.filter(x => x.putts18 != null).map(x => x.putts18));
+  out.avgGross18 = avg(sc.map(x => r1(x.gross * 18 / x.holes)));
+  if (sc.length >= 6) { const l = sc.slice(-3), p = sc.slice(0, -3); out.trend = { last: avg(l.map(x => x.vs18)), prev: avg(p.map(x => x.vs18)) }; out.trend.delta = r1(out.trend.last - out.trend.prev); }
+  return out;
+}
+
 function series(player, rounds, getCourse, filter) {
   let hi = player.hi;
   const rs = rounds.filter(r => r.playerId === player.id && r.done && (!filter || filter(r)))
@@ -183,6 +227,6 @@ function series(player, rounds, getCourse, filter) {
 }
 
 const api = { holeAt, r1, hav, projector, centroid, distToPolyline, pathLength, pointInPoly, nearFar, greenDist,
-  whs, bestIdx, indexFrom, girOf, ratingFor, resolveRating, courseHcp, calcRound, series };
+  whs, bestIdx, indexFrom, girOf, ratingFor, resolveRating, courseHcp, calcRound, analyze, series };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Lib = api;
 })(typeof window !== 'undefined' ? window : globalThis);
