@@ -270,6 +270,7 @@ window.I18N_EXACT = [
 ["par #","par #","par #","Par #"],
 ["▲ # vs inicial","▲ # vs initial","▲ # hasierakoarekin alderatuta","▲ # gegenüber Start"],
 ["▼ # vs inicial","▼ # vs initial","▼ # hasierakoarekin alderatuta","▼ # gegenüber Start"],
+['Frente (m)','Front (m)','Aurrea (m)','Vorne (m)'],['Centro (m)','Center (m)','Erdia (m)','Mitte (m)'],['Fondo (m)','Back (m)','Atzea (m)','Hinten (m)'],
 ];
 window.I18N_PHRASE = [
 ['Hándicap de juego','Playing handicap','Jolas-hándicapa','Spielvorgabe'],

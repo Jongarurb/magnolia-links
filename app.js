@@ -467,7 +467,7 @@ function holeView(r, c, k, a, b) {
   const len = hc.line ? hc.len : '';
   return `${summaryHtml(k)}
   <div class="chips">${Array.from({ length: b - a }, (_, j) => a + j).map(j => `<button class="${j === i ? 'cur' : (r.holes[j].s != null ? 'done' : '')}" data-a="gh" data-id="${j}">${j + 1}</button>`).join('')}</div>
-  ${`<div class="distboard"><div><b id="d-f">–</b><span>Frente</span></div><div class="c"><b id="d-c">–</b><span>Centro</span></div><div><b id="d-b">–</b><span>Fondo</span></div></div>
+  ${`<div class="distboard"><div><b id="d-f">–</b><span>Frente (m)</span></div><div class="c"><b id="d-c">–</b><span>Centro (m)</span></div><div><b id="d-b">–</b><span>Fondo (m)</span></div></div>
    <div id="mapslot" class="mapslot"><div id="esq" class="esq"></div><div id="himgv" class="himgv" style="display:none"></div></div><div id="mapstat" class="msg" style="display:none"></div><div class="maptools"><span id="gpsinfo" class="muted"></span><button class="btn ghost sm" id="wholebtn" data-a="toggleWhole">Ver campo entero</button><button class="btn ghost sm" id="basebtn" data-a="toggleBase">Vista: Esquema</button></div>
    <div id="sugg"></div>
    ${!(hc.green && hc.green.c) ? '<div class="msg">Este hoyo no tiene green en el mapa. Márcalo una vez (queda guardado): toca «Marcar green» y luego el green en el mapa, o ponte en el green y usa «Mi posición = green».</div>' : ''}
